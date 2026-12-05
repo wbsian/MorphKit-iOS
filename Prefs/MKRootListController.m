@@ -27,15 +27,12 @@
 }
 
 - (void)setPreferenceValue:(id)value specifier:(PSSpecifier *)specifier {
-    NSMutableDictionary *prefs = [MKConfig loadRawPreferences];
-    NSString *key = [specifier propertyForKey:@"key"];
-    if (!key) return;
-    if (value) {
-        prefs[key] = value;
-    } else {
-        [prefs removeObjectForKey:key];
+    if (![[specifier propertyForKey:@"key"] isEqualToString:@"enabled"]) return;
+    NSError *error = nil;
+    if (![MKConfig setEnabled:value ? [value boolValue] : YES error:&error]) {
+        [self reloadSpecifiers];
+        [self showMessageTitle:@"保存失败" message:error.localizedDescription];
     }
-    [MKConfig saveRawPreferences:prefs];
 }
 
 - (void)showMessageTitle:(NSString *)title message:(NSString *)msg {
@@ -61,7 +58,7 @@
         [self reloadSpecifiers];
         [self showMessageTitle:@"恢复成功" message:@"已恢复全部模板与应用配置，重启目标应用生效。"];
     } else {
-        [self showMessageTitle:@"恢复失败" message:@"剪贴板内容不是有效的 MorphKit 备份 JSON。"];
+        [self showMessageTitle:@"恢复失败" message:err.localizedDescription];
     }
 }
 
@@ -71,8 +68,12 @@
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
     [alert addAction:[UIAlertAction actionWithTitle:@"确定清空" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
-        [MKConfig resetAllPreferences];
-        [self reloadSpecifiers];
+        NSError *error = nil;
+        if ([MKConfig resetAllPreferencesWithError:&error]) {
+            [self reloadSpecifiers];
+        } else {
+            [self showMessageTitle:@"重置失败" message:error.localizedDescription];
+        }
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }

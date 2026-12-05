@@ -7,6 +7,7 @@ on:
       - 'Tweak.xm'
       - 'Makefile'
       - 'control'
+      - 'MorphKit.plist'
       - 'src/**'
       - 'Prefs/**'
       - 'layout/**'
@@ -21,7 +22,7 @@ jobs:
 
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Install Theos & patched iOS SDK
         run: |
@@ -39,7 +40,7 @@ jobs:
           make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless TARGET="iphone:clang:${SDK_VER}:15.0"
 
       - name: Upload Rootless .deb Artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: MorphKit-iOS-rootless
           path: packages/*.deb

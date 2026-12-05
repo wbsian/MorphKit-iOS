@@ -2,12 +2,15 @@
 // Copyright (c) 2026 sian (MorphKit-iOS)
 
 #import <UIKit/UIKit.h>
+#import "MKAppData.h"
 #import "MKConfig.h"
+#import "MKTemplateListController.h"
 
 @interface MKAppDetailController : UITableViewController
 @property (nonatomic, copy) NSString *bundleID;
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, strong) NSMutableDictionary *appCfg;
+@property (nonatomic, assign) BOOL clearingAppData;
 - (instancetype)initWithBundleID:(NSString *)bundleID appName:(NSString *)appName;
 @end
 
@@ -29,11 +32,22 @@
 }
 
 - (void)saveNow {
-    [MKConfig saveAppConfig:self.appCfg forBundleID:self.bundleID];
+    NSError *error = nil;
+    if (![MKConfig saveAppConfig:self.appCfg forBundleID:self.bundleID error:&error]) {
+        self.appCfg = [MKConfig appConfigForBundleID:self.bundleID];
+        [self showMessageTitle:@"保存失败" message:error.localizedDescription];
+    }
+    [self.tableView reloadData];
+}
+
+- (void)showMessageTitle:(NSString *)title message:(NSString *)message {
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:title message:message preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"好" style:UIAlertActionStyleDefault handler:nil]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
-    return 5;
+    return 6;
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
@@ -43,6 +57,7 @@
         case 2: return @"独立字段覆写（留空使用模板值）";
         case 3: return @"隐私标识 (IDFV / IDFA)";
         case 4: return @"快捷操作";
+        case 5: return @"应用本地数据";
         default: return nil;
     }
 }
@@ -51,11 +66,16 @@
     switch (section) {
         case 0: return 1;
         case 1: return 1;
-        case 2: return 9;
+        case 2: return self.overrideFields.count;
         case 3: return 4;
         case 4: return 2;
+        case 5: return 1;
         default: return 0;
     }
+}
+
+- (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
+    return section == 5 ? @"清除该 App 独立容器中的文件、缓存和本地偏好。" : nil;
 }
 
 - (NSArray<NSDictionary<NSString *, NSString *> *> *)overrideFields {
@@ -66,13 +86,15 @@
         @{@"key": @"deviceName", @"label": @"设备名称", @"placeholder": @"如 iPhone 16 Pro Max"},
         @{@"key": @"memSizeGB", @"label": @"物理内存 (GB)", @"placeholder": @"如 8 或 12"},
         @{@"key": @"cpuCores", @"label": @"CPU 核心数", @"placeholder": @"如 6 或 10"},
-        @{@"key": @"screenScale", @"label": @"屏幕缩放比", @"placeholder": @"如 2 或 3（留空不改）"},
+        @{@"key": @"screenScale", @"label": @"屏幕缩放比", @"placeholder": @"如 2 或 3"},
         @{@"key": @"carrierKey", @"label": @"运营商预设", @"placeholder": @""},
-        @{@"key": @"localeID", @"label": @"地区 / 时区", @"placeholder": @"如 zh_CN / Asia/Shanghai"}
+        @{@"key": @"localeID", @"label": @"地区", @"placeholder": @"如 zh_CN"},
+        @{@"key": @"timeZoneID", @"label": @"时区", @"placeholder": @"如 Asia/Shanghai"}
     ];
 }
 
 - (NSString *)carrierTitleForKey:(NSString *)key {
+    if (!key) return @"继承模板";
     if (key.length == 0) return @"跟随系统";
     for (NSDictionary *cp in [MKConfig carrierPresets]) {
         if ([cp[@"key"] isEqualToString:key]) {
@@ -96,10 +118,11 @@
     }
 
     if (indexPath.section == 1) {
-        NSString *tplKey = self.appCfg[@"template"] ?: @"iphone16pm";
-        NSDictionary *tpl = [MKConfig templateForKey:tplKey];
+        NSDictionary *prefs = [MKConfig loadRawPreferences];
+        NSDictionary *templates = [MKConfig templatesByKeyForPreferences:prefs];
+        NSDictionary *tpl = [MKConfig templateForAppConfig:self.appCfg preferences:prefs templatesByKey:templates];
         cell.textLabel.text = @"绑定机型模板";
-        cell.detailTextLabel.text = tpl[@"title"] ?: tplKey;
+        cell.detailTextLabel.text = tpl[@"title"];
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
@@ -108,14 +131,11 @@
         NSDictionary *meta = [self overrideFields][indexPath.row];
         NSString *key = meta[@"key"];
         cell.textLabel.text = meta[@"label"];
-        if ([key isEqualToString:@"localeID"]) {
-            NSString *loc = self.appCfg[@"localeID"] ?: @"";
-            NSString *tz = self.appCfg[@"timeZoneID"] ?: @"";
-            cell.detailTextLabel.text = (loc.length > 0 || tz.length > 0)
-                ? [NSString stringWithFormat:@"%@ / %@", loc.length > 0 ? loc : @"-", tz.length > 0 ? tz : @"-"]
-                : @"跟随系统";
+        if ([key isEqualToString:@"localeID"] || [key isEqualToString:@"timeZoneID"]) {
+            NSString *value = self.appCfg[key];
+            cell.detailTextLabel.text = value ? (value.length > 0 ? value : @"跟随系统") : @"继承模板";
         } else if ([key isEqualToString:@"carrierKey"]) {
-            cell.detailTextLabel.text = [self carrierTitleForKey:self.appCfg[@"carrierKey"] ?: @""];
+            cell.detailTextLabel.text = [self carrierTitleForKey:self.appCfg[@"carrierKey"]];
         } else {
             id val = self.appCfg[key];
             NSString *str = val ? [NSString stringWithFormat:@"%@", val] : @"";
@@ -164,6 +184,19 @@
         return cell;
     }
 
+    if (indexPath.section == 5) {
+        cell.textLabel.text = self.clearingAppData ? @"正在清除本地数据…" : @"清除本地数据";
+        cell.textLabel.textColor = self.clearingAppData ? [UIColor secondaryLabelColor] : [UIColor systemRedColor];
+        cell.textLabel.textAlignment = NSTextAlignmentCenter;
+        if (self.clearingAppData) {
+            UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
+            [spinner startAnimating];
+            cell.accessoryView = spinner;
+            cell.selectionStyle = UITableViewCellSelectionStyleNone;
+        }
+        return cell;
+    }
+
     return cell;
 }
 
@@ -186,22 +219,22 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
     if (indexPath.section == 1) {
-        UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择绑定模板"
-                                                                       message:nil
-                                                                preferredStyle:UIAlertControllerStyleActionSheet];
-        for (NSDictionary *tpl in [MKConfig allTemplates]) {
-            NSString *key = tpl[@"key"];
-            NSString *title = tpl[@"title"] ?: key;
-            [sheet addAction:[UIAlertAction actionWithTitle:title style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
-                self.appCfg[@"template"] = key;
-                self.appCfg[@"enabled"] = @YES;
-                [self saveNow];
-                [self.tableView reloadData];
-            }]];
-        }
-        [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-        sheet.popoverPresentationController.sourceView = self.view;
-        [self presentViewController:sheet animated:YES completion:nil];
+        NSDictionary *prefs = [MKConfig loadRawPreferences];
+        NSDictionary *templates = [MKConfig templatesByKeyForPreferences:prefs];
+        NSDictionary *current = [MKConfig templateForAppConfig:self.appCfg preferences:prefs templatesByKey:templates];
+        MKTemplateListController *picker = [[MKTemplateListController alloc] initWithSelectedKey:current[@"key"]
+                                                                                   excludedKey:nil
+                                                                                         title:@"绑定机型模板"
+                                                                                      onSelect:^BOOL(NSString *key, NSError **error) {
+            NSMutableDictionary *updated = [self.appCfg mutableCopy];
+            updated[@"template"] = key;
+            updated[@"enabled"] = @YES;
+            if (![MKConfig saveAppConfig:updated forBundleID:self.bundleID error:error]) return NO;
+            self.appCfg = updated;
+            [self.tableView reloadData];
+            return YES;
+        }];
+        [self.navigationController pushViewController:picker animated:YES];
         return;
     }
 
@@ -213,13 +246,14 @@
             UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"选择运营商预设"
                                                                            message:nil
                                                                     preferredStyle:UIAlertControllerStyleActionSheet];
+            [sheet addAction:[UIAlertAction actionWithTitle:@"继承模板" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+                [self.appCfg removeObjectForKey:key];
+                [self saveNow];
+            }]];
             for (NSDictionary *cp in [MKConfig carrierPresets]) {
                 [sheet addAction:[UIAlertAction actionWithTitle:cp[@"title"] style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
-                    NSString *ck = cp[@"key"];
-                    if (ck.length > 0) self.appCfg[@"carrierKey"] = ck;
-                    else [self.appCfg removeObjectForKey:@"carrierKey"];
+                    self.appCfg[key] = cp[@"key"];
                     [self saveNow];
-                    [self.tableView reloadData];
                 }]];
             }
             [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
@@ -228,53 +262,47 @@
             return;
         }
 
-        if ([key isEqualToString:@"localeID"]) {
-            UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"地区与时区覆写"
-                                                                           message:@"留空表示跟随系统"
-                                                                    preferredStyle:UIAlertControllerStyleAlert];
-            [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-                tf.placeholder = @"地区标识，如 zh_CN / en_US";
-                tf.text = self.appCfg[@"localeID"] ?: @"";
-            }];
-            [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
-                tf.placeholder = @"时区标识，如 Asia/Shanghai";
-                tf.text = self.appCfg[@"timeZoneID"] ?: @"";
-            }];
-            [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-            [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
-                NSString *loc = [alert.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                NSString *tz = [alert.textFields[1].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-                if (loc.length > 0) self.appCfg[@"localeID"] = loc; else [self.appCfg removeObjectForKey:@"localeID"];
-                if (tz.length > 0) self.appCfg[@"timeZoneID"] = tz; else [self.appCfg removeObjectForKey:@"timeZoneID"];
-                [self saveNow];
-                [self.tableView reloadData];
-            }]];
-            [self presentViewController:alert animated:YES completion:nil];
-            return;
-        }
-
+        BOOL isTimeZone = [key isEqualToString:@"timeZoneID"];
+        BOOL canFollowSystem = isTimeZone || [key isEqualToString:@"localeID"];
+        BOOL isInteger = [key isEqualToString:@"memSizeGB"] || [key isEqualToString:@"cpuCores"];
+        BOOL isScale = [key isEqualToString:@"screenScale"];
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:meta[@"label"]
-                                                                       message:@"留空表示继承模板值"
+                                                                       message:canFollowSystem ? @"留空保存为跟随系统。" : @"留空表示继承模板值。"
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
             tf.placeholder = meta[@"placeholder"];
             id val = self.appCfg[key];
             tf.text = val ? [NSString stringWithFormat:@"%@", val] : @"";
+            if (isInteger) tf.keyboardType = UIKeyboardTypeNumberPad;
+            if (isScale) tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
         }];
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-        [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
-            NSString *val = [alert.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (val.length == 0) {
+        if (canFollowSystem) {
+            [alert addAction:[UIAlertAction actionWithTitle:@"继承模板" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
                 [self.appCfg removeObjectForKey:key];
-            } else if ([key isEqualToString:@"memSizeGB"] || [key isEqualToString:@"cpuCores"]) {
-                self.appCfg[key] = @([val integerValue]);
-            } else if ([key isEqualToString:@"screenScale"]) {
-                self.appCfg[key] = @([val doubleValue]);
+                [self saveNow];
+            }]];
+        }
+        __weak UIAlertController *weakAlert = alert;
+        [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
+            NSString *val = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
+            if (val.length == 0 && !canFollowSystem) {
+                [self.appCfg removeObjectForKey:key];
+            } else if (isInteger || isScale) {
+                NSNumber *number = [MKConfig validatedOverrideNumberForKey:key value:val];
+                if (!number || number.doubleValue <= 0) {
+                    [self showMessageTitle:@"数值无效" message:isInteger ? @"请输入有效的正整数，或留空继承模板。" : @"请输入大于零的有限数值，或留空继承模板。"];
+                    return;
+                }
+                self.appCfg[key] = number;
             } else {
+                if (isTimeZone && val.length > 0 && ![NSTimeZone timeZoneWithName:val]) {
+                    [self showMessageTitle:@"时区无效" message:@"请输入有效的时区标识，例如 Asia/Shanghai。"];
+                    return;
+                }
                 self.appCfg[key] = val;
             }
             [self saveNow];
-            [self.tableView reloadData];
         }]];
         [self presentViewController:alert animated:YES completion:nil];
         return;
@@ -285,12 +313,10 @@
             self.appCfg[@"spoofIDFV"] = @YES;
             self.appCfg[@"idfvSalt"] = [[NSUUID UUID].UUIDString substringToIndex:8];
             [self saveNow];
-            [self.tableView reloadData];
         } else if (indexPath.row == 3) {
             self.appCfg[@"spoofIDFA"] = @YES;
             self.appCfg[@"idfaSalt"] = [[NSUUID UUID].UUIDString substringToIndex:8];
             [self saveNow];
-            [self.tableView reloadData];
         }
         return;
     }
@@ -301,8 +327,12 @@
                                                                   preferredStyle:UIAlertControllerStyleAlert];
         [confirm addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
         [confirm addAction:[UIAlertAction actionWithTitle:@"移除" style:UIAlertActionStyleDestructive handler:^(UIAlertAction * _Nonnull action) {
-            [MKConfig removeAppConfigForBundleID:self.bundleID];
-            [self.navigationController popViewControllerAnimated:YES];
+            NSError *error = nil;
+            if ([MKConfig removeAppConfigForBundleID:self.bundleID error:&error]) {
+                [self.navigationController popViewControllerAnimated:YES];
+            } else {
+                [self showMessageTitle:@"移除失败" message:error.localizedDescription];
+            }
         }]];
         [self presentViewController:confirm animated:YES completion:nil];
         return;
@@ -316,24 +346,55 @@
             tf.placeholder = @"如 custom_device_1";
         }];
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+        __weak UIAlertController *weakAlert = alert;
         [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
-            NSString *name = [alert.textFields[0].text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-            if (name.length == 0) return;
-
-            NSDictionary *baseTpl = [MKConfig templateForKey:self.appCfg[@"template"] ?: @"iphone16pm"] ?: @{};
-            NSMutableDictionary *merged = [baseTpl mutableCopy];
-            [merged removeObjectForKey:@"builtin"];
-            merged[@"title"] = name;
-            for (NSString *k in @[@"machine", @"hwModel", @"systemVersion", @"buildVersion", @"deviceName", @"memSizeGB", @"cpuCores", @"screenScale", @"localeID", @"timeZoneID", @"carrierKey"]) {
-                if (self.appCfg[k]) merged[k] = self.appCfg[k];
+            NSString *name = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+            if (name.length == 0) {
+                [self showMessageTitle:@"字段不完整" message:@"请输入模板名称。"];
+                return;
             }
-            [MKConfig saveCustomTemplate:merged forKey:name];
-            self.appCfg[@"template"] = name;
-            [self saveNow];
-            [self.tableView reloadData];
+            NSError *error = nil;
+            if ([MKConfig saveAppConfig:self.appCfg forBundleID:self.bundleID asTemplateNamed:name error:&error]) {
+                self.appCfg = [MKConfig appConfigForBundleID:self.bundleID];
+                [self.tableView reloadData];
+            } else {
+                [self showMessageTitle:@"保存失败" message:error.localizedDescription];
+            }
         }]];
         [self presentViewController:alert animated:YES completion:nil];
+        return;
     }
+
+    if (indexPath.section == 5) {
+        [self confirmClearingAppData];
+    }
+}
+
+- (void)confirmClearingAppData {
+    if (self.clearingAppData) return;
+    NSString *bundleID = self.bundleID;
+    NSString *message = [NSString stringWithFormat:@"%@\n%@\n\n请先从多任务界面关闭该 App。清除后，独立容器中的文件、缓存和本地偏好将被删除，无法恢复。钥匙串、共享容器和云端数据由系统或 App 管理。", self.title, bundleID];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"清除该 App 的本地数据？"
+                                                                   message:message
+                                                            preferredStyle:UIAlertControllerStyleAlert];
+    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    [alert addAction:[UIAlertAction actionWithTitle:@"清除本地数据" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        self.clearingAppData = YES;
+        [self.tableView reloadData];
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+            NSError *error = nil;
+            BOOL cleared = [MKAppData clearLocalDataForBundleID:bundleID error:&error];
+            dispatch_async(dispatch_get_main_queue(), ^{
+                self.clearingAppData = NO;
+                [self.tableView reloadData];
+                if (self.view.window && self.navigationController.topViewController == self) {
+                    [self showMessageTitle:cleared ? @"已清除本地数据" : @"清理未完成"
+                                  message:cleared ? self.title : error.localizedDescription];
+                }
+            });
+        });
+    }]];
+    [self presentViewController:alert animated:YES completion:nil];
 }
 
 @end

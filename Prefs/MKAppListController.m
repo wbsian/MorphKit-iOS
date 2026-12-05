@@ -20,9 +20,15 @@
 @property (nonatomic, strong) NSArray<MKAppItem *> *allApps;
 @property (nonatomic, strong) NSArray<MKAppItem *> *filteredApps;
 @property (nonatomic, strong) UISearchController *searchController;
+@property (nonatomic, copy) NSDictionary *preferences;
+@property (nonatomic, copy) NSDictionary *templatesByKey;
 @end
 
 @implementation MKAppListController
+
+- (instancetype)init {
+    return [super initWithStyle:UITableViewStyleInsetGrouped];
+}
 
 - (void)viewDidLoad {
     [super viewDidLoad];
@@ -34,6 +40,7 @@
     self.searchController.obscuresBackgroundDuringPresentation = NO;
     self.searchController.searchBar.placeholder = @"搜索应用名或 Bundle ID";
     self.navigationItem.searchController = self.searchController;
+    self.navigationItem.hidesSearchBarWhenScrolling = NO;
     self.definesPresentationContext = YES;
 
     [self loadInstalledUserApps];
@@ -72,12 +79,12 @@
         }
     }
     self.allApps = list;
-    [self sortAndReload];
 }
 
 - (void)sortAndReload {
-    NSDictionary *prefs = [MKConfig loadRawPreferences];
-    NSDictionary *appsMap = [prefs[@"apps"] isKindOfClass:[NSDictionary class]] ? prefs[@"apps"] : @{};
+    self.preferences = [MKConfig loadRawPreferences];
+    self.templatesByKey = [MKConfig templatesByKeyForPreferences:self.preferences];
+    NSDictionary *appsMap = self.preferences[@"apps"];
 
     self.allApps = [self.allApps sortedArrayUsingComparator:^NSComparisonResult(MKAppItem *a, MKAppItem *b) {
         BOOL aOn = [appsMap[a.bundleID][@"enabled"] boolValue];
@@ -103,6 +110,18 @@
         }
         self.filteredApps = matched;
     }
+    if (self.filteredApps.count == 0) {
+        UILabel *empty = [UILabel new];
+        empty.text = q.length > 0 ? @"没有找到匹配的应用" : @"没有可配置的已安装应用";
+        empty.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
+        empty.adjustsFontForContentSizeCategory = YES;
+        empty.textColor = [UIColor secondaryLabelColor];
+        empty.textAlignment = NSTextAlignmentCenter;
+        empty.numberOfLines = 0;
+        self.tableView.backgroundView = empty;
+    } else {
+        self.tableView.backgroundView = nil;
+    }
     [self.tableView reloadData];
 }
 
@@ -115,25 +134,27 @@
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
-        cell.detailTextLabel.font = [UIFont monospacedSystemFontOfSize:11.5 weight:UIFontWeightRegular];
+        cell.textLabel.adjustsFontForContentSizeCategory = YES;
+        cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
+        cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
+        cell.detailTextLabel.numberOfLines = 0;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
     }
 
     MKAppItem *item = self.filteredApps[indexPath.row];
-    NSDictionary *cfg = [MKConfig appConfigForBundleID:item.bundleID];
+    NSDictionary *apps = self.preferences[@"apps"];
+    NSDictionary *cfg = apps[item.bundleID];
     BOOL enabled = [cfg[@"enabled"] boolValue];
 
     cell.textLabel.text = item.displayName;
     if (enabled) {
-        NSString *tplKey = cfg[@"template"] ?: @"iphone16pm";
-        NSDictionary *tpl = [MKConfig templateForKey:tplKey];
-        NSString *machine = [cfg[@"machine"] length] > 0 ? cfg[@"machine"] : (tpl[@"machine"] ?: tplKey);
-        cell.detailTextLabel.text = [NSString stringWithFormat:@"已启用 · %@ · %@", machine, item.bundleID];
-        cell.detailTextLabel.textColor = [UIColor systemGreenColor];
+        NSDictionary *tpl = [MKConfig templateForAppConfig:cfg preferences:self.preferences templatesByKey:self.templatesByKey];
+        NSString *machine = [cfg[@"machine"] length] > 0 ? cfg[@"machine"] : (tpl[@"machine"] ?: tpl[@"title"]);
+        cell.detailTextLabel.text = [NSString stringWithFormat:@"已启用 · %@\n%@", machine, item.bundleID];
     } else {
         cell.detailTextLabel.text = item.bundleID;
-        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     }
+    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
     return cell;
 }
 

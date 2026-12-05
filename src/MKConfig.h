@@ -35,23 +35,31 @@ extern NSString * const kMorphKitPrefsDomain;
 @interface MKConfig : NSObject
 + (NSArray<NSDictionary<NSString *, id> *> *)builtInTemplates;
 + (NSArray<NSDictionary<NSString *, id> *> *)allTemplates;
-+ (nullable NSDictionary<NSString *, id> *)templateForKey:(NSString *)key;
++ (NSDictionary<NSString *, NSDictionary *> *)templatesByKeyForPreferences:(NSDictionary *)prefs;
++ (NSDictionary<NSString *, id> *)templateForAppConfig:(NSDictionary *)appCfg
+                                          preferences:(NSDictionary *)prefs
+                                       templatesByKey:(NSDictionary *)templatesByKey;
 + (NSArray<NSDictionary<NSString *, NSString *> *> *)carrierPresets;
++ (nullable NSNumber *)validatedOverrideNumberForKey:(NSString *)key value:(id)value;
 
 + (NSMutableDictionary *)loadRawPreferences;
-+ (BOOL)saveRawPreferences:(NSDictionary *)prefs;
-+ (void)resetAllPreferences;
++ (BOOL)setEnabled:(BOOL)enabled error:(NSError **)error;
++ (BOOL)resetAllPreferencesWithError:(NSError **)error;
 
 + (nullable NSString *)exportFullBackupJSON;
 + (BOOL)importFullBackupFromJSON:(NSString *)jsonString error:(NSError **)error;
 
 + (NSMutableDictionary *)appConfigForBundleID:(NSString *)bundleID;
-+ (void)saveAppConfig:(NSDictionary *)appCfg forBundleID:(NSString *)bundleID;
-+ (void)removeAppConfigForBundleID:(NSString *)bundleID;
-+ (NSUInteger)configuredAppCount;
++ (BOOL)saveAppConfig:(NSDictionary *)appCfg forBundleID:(NSString *)bundleID error:(NSError **)error;
++ (BOOL)removeAppConfigForBundleID:(NSString *)bundleID error:(NSError **)error;
 
-+ (BOOL)saveCustomTemplate:(NSDictionary *)tpl forKey:(NSString *)key;
-+ (void)deleteCustomTemplateForKey:(NSString *)key;
++ (BOOL)createCustomTemplate:(NSDictionary *)tpl error:(NSError **)error;
++ (BOOL)saveAppConfig:(NSDictionary *)appCfg
+          forBundleID:(NSString *)bundleID
+    asTemplateNamed:(NSString *)name
+                error:(NSError **)error;
++ (NSArray<NSString *> *)bundleIDsUsingTemplate:(NSString *)key preferences:(NSDictionary *)prefs;
++ (BOOL)deleteCustomTemplateForKey:(NSString *)key replacement:(nullable NSString *)replacement error:(NSError **)error;
 + (nullable NSString *)exportCustomTemplatesJSON;
 + (NSInteger)importCustomTemplatesFromJSON:(NSString *)jsonString error:(NSError **)error;
 

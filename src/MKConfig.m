@@ -2,10 +2,55 @@
 // Copyright (c) 2026 sian (MorphKit-iOS)
 
 #import "MKConfig.h"
+#import <CoreFoundation/CoreFoundation.h>
 #import <rootless.h>
+#include <limits.h>
+#include <math.h>
 
 NSString * const kMorphKitPrefsDomain = @"com.sian.morphkit";
 NSString * const kMorphKitPrefsPath = @"/var/mobile/Library/Preferences/com.sian.morphkit.plist";
+static NSString * const MKDefaultTemplateKey = @"iphone16pm";
+
+static void MKSetConfigError(NSError **error, NSString *message) {
+    if (error) {
+        *error = [NSError errorWithDomain:kMorphKitPrefsDomain
+                                    code:1
+                                userInfo:@{NSLocalizedDescriptionKey: message}];
+    }
+}
+
+static NSNumber *MKBooleanValue(id value) {
+    if ([value isKindOfClass:[NSNumber class]]) {
+        double number = [value doubleValue];
+        if (number == 0 || number == 1) return @([value boolValue]);
+    } else if ([value isKindOfClass:[NSString class]]) {
+        NSString *text = [value lowercaseString];
+        if ([@[@"yes", @"true", @"1"] containsObject:text]) return @YES;
+        if ([@[@"no", @"false", @"0"] containsObject:text]) return @NO;
+    }
+    return nil;
+}
+
+static NSArray<NSString *> *MKProfileKeys(void) {
+    return @[@"machine", @"hwModel", @"systemVersion", @"buildVersion", @"deviceName", @"memSizeGB",
+             @"cpuCores", @"screenScale", @"localeID", @"timeZoneID", @"carrierKey"];
+}
+
+static BOOL MKProfileValueOverridesTemplate(NSString *key, id value) {
+    if (!value) return NO;
+    if ([@[@"localeID", @"timeZoneID", @"carrierKey"] containsObject:key]) return YES;
+    if ([value isKindOfClass:[NSNumber class]]) return [value doubleValue] > 0;
+    return [value length] > 0;
+}
+
+static NSString *MKUniqueTemplateKey(NSString *key, NSDictionary *templates, NSDictionary *builtIn) {
+    NSString *candidate = key;
+    NSUInteger suffix = 2;
+    while (templates[candidate] || builtIn[candidate]) {
+        candidate = [NSString stringWithFormat:@"%@-%lu", key, (unsigned long)suffix++];
+    }
+    return candidate;
+}
 
 @implementation MKDeviceProfile
 @end
@@ -41,179 +86,352 @@ NSString * const kMorphKitPrefsPath = @"/var/mobile/Library/Preferences/com.sian
     ];
 }
 
-+ (NSMutableDictionary *)loadRawPreferences {
-    NSDictionary *dict = [NSDictionary dictionaryWithContentsOfFile:[self resolvedPrefsPath]];
-    if (!dict) {
-        return [@{
-            @"enabled": @YES,
-            @"defaultTemplate": @"iphone16pm",
-            @"templates": @{},
-            @"apps": @{}
-        } mutableCopy];
++ (nullable NSNumber *)validatedOverrideNumberForKey:(NSString *)key value:(id)value {
+    NSString *text = nil;
+    if ([value isKindOfClass:[NSString class]]) {
+        text = [value stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+    } else if ([value isKindOfClass:[NSNumber class]] && CFGetTypeID((__bridge CFTypeRef)value) != CFBooleanGetTypeID()) {
+        text = [value stringValue];
     }
-    return [dict mutableCopy];
+    if (text.length == 0) return nil;
+
+    NSScanner *scanner = [NSScanner scannerWithString:text];
+    scanner.locale = [NSLocale localeWithLocaleIdentifier:@"en_US_POSIX"];
+    scanner.charactersToBeSkipped = nil;
+    if ([key isEqualToString:@"screenScale"]) {
+        double scale = 0;
+        if ([scanner scanDouble:&scale] && scanner.isAtEnd && isfinite(scale) && scale >= 0) return @(scale);
+    } else {
+        BOOL memory = [key isEqualToString:@"memSizeGB"];
+        if (!memory && ![key isEqualToString:@"cpuCores"]) return nil;
+        long long count = 0;
+        unsigned long long limit = memory ? ULLONG_MAX / (1024ULL * 1024 * 1024) : INT_MAX;
+        if ([scanner scanLongLong:&count] && scanner.isAtEnd && count >= 0 && (unsigned long long)count <= limit) return @(count);
+    }
+    return nil;
 }
 
-+ (BOOL)saveRawPreferences:(NSDictionary *)prefs {
++ (NSDictionary *)normalizedEntry:(NSDictionary *)entry template:(BOOL)isTemplate strict:(BOOL)strict error:(NSError **)error {
+    NSArray *numericKeys = @[@"memSizeGB", @"cpuCores", @"screenScale"];
+    NSArray *booleanKeys = isTemplate ? @[] : @[@"enabled", @"spoofIDFV", @"spoofIDFA"];
+    NSArray *keys = [MKProfileKeys() arrayByAddingObjectsFromArray:isTemplate
+        ? @[@"title"] : @[@"template", @"enabled", @"spoofIDFV", @"spoofIDFA", @"idfvSalt", @"idfaSalt"]];
+    NSMutableDictionary *normalized = [entry mutableCopy];
+    for (NSString *key in keys) {
+        id value = entry[key];
+        if (!value) continue;
+        id valid = nil;
+        if ([numericKeys containsObject:key]) {
+            valid = [self validatedOverrideNumberForKey:key value:value];
+        } else if ([booleanKeys containsObject:key]) {
+            valid = MKBooleanValue(value);
+        } else if ([value isKindOfClass:[NSString class]]) {
+            valid = value;
+        }
+        if (valid) {
+            normalized[key] = valid;
+        } else if (strict) {
+            MKSetConfigError(error, [NSString stringWithFormat:@"字段 %@ 的类型或数值无效。", key]);
+            return nil;
+        } else {
+            [normalized removeObjectForKey:key];
+        }
+    }
+    if (isTemplate) {
+        [normalized removeObjectForKey:@"key"];
+        [normalized removeObjectForKey:@"builtin"];
+    }
+    return normalized;
+}
+
++ (NSMutableDictionary *)normalizedEntries:(id)entries template:(BOOL)isTemplate strict:(BOOL)strict error:(NSError **)error {
+    NSMutableDictionary *normalized = [NSMutableDictionary dictionary];
+    if (!entries) return normalized;
+    if (![entries isKindOfClass:[NSDictionary class]]) {
+        if (!strict) return normalized;
+        MKSetConfigError(error, isTemplate ? @"templates 必须是以模板 ID 为键的对象。" : @"apps 必须是以 Bundle ID 为键的对象。");
+        return nil;
+    }
+    for (id key in entries) {
+        id entry = entries[key];
+        if (![key isKindOfClass:[NSString class]] || [key length] == 0 || ![entry isKindOfClass:[NSDictionary class]]) {
+            if (!strict) continue;
+            MKSetConfigError(error, [NSString stringWithFormat:@"配置 %@ 必须是对象且键不能为空。", key]);
+            return nil;
+        }
+        NSDictionary *value = [self normalizedEntry:entry template:isTemplate strict:strict error:error];
+        if (!value) return nil;
+        normalized[key] = value;
+    }
+    return normalized;
+}
+
++ (NSDictionary *)builtInTemplatesByKey {
+    NSMutableDictionary *result = [NSMutableDictionary dictionary];
+    for (NSDictionary *tpl in [self builtInTemplates]) result[tpl[@"key"]] = tpl;
+    return result;
+}
+
++ (NSMutableDictionary *)normalizedPreferences:(NSDictionary *)prefs strict:(BOOL)strict error:(NSError **)error {
+    NSNumber *enabled = MKBooleanValue(prefs[@"enabled"]);
+    id defaultTemplate = prefs[@"defaultTemplate"];
+    if (strict && ((prefs[@"enabled"] && !enabled) ||
+                   (defaultTemplate && ![defaultTemplate isKindOfClass:[NSString class]]))) {
+        MKSetConfigError(error, @"总开关或默认模板字段无效。");
+        return nil;
+    }
+    NSMutableDictionary *apps = [self normalizedEntries:prefs[@"apps"] template:NO strict:strict error:error];
+    if (!apps) return nil;
+    NSMutableDictionary *templates = [self normalizedEntries:prefs[@"templates"] template:YES strict:strict error:error];
+    if (!templates) return nil;
+
+    // Legacy collisions always resolved to the built-in template. Keep those bindings and recover the custom entry.
+    if (templates.count > 0) {
+        NSDictionary *builtIn = [self builtInTemplatesByKey];
+        for (NSString *key in builtIn) {
+            if (templates[key]) {
+                NSString *newKey = MKUniqueTemplateKey(key, templates, builtIn);
+                NSMutableDictionary *recovered = [templates[key] mutableCopy];
+                if (![recovered[@"title"] length]) recovered[@"title"] = key;
+                templates[newKey] = recovered;
+                [templates removeObjectForKey:key];
+            }
+        }
+    }
+
+    NSMutableDictionary *normalized = [prefs mutableCopy];
+    normalized[@"enabled"] = enabled ?: @YES;
+    normalized[@"defaultTemplate"] = [defaultTemplate isKindOfClass:[NSString class]] && [defaultTemplate length]
+        ? defaultTemplate : MKDefaultTemplateKey;
+    normalized[@"apps"] = apps;
+    normalized[@"templates"] = templates;
+    return normalized;
+}
+
++ (NSMutableDictionary *)loadRawPreferences {
+    NSDictionary *prefs = [NSDictionary dictionaryWithContentsOfFile:[self resolvedPrefsPath]] ?: @{};
+    return [self normalizedPreferences:prefs strict:NO error:NULL];
+}
+
++ (BOOL)saveRawPreferences:(NSDictionary *)prefs error:(NSError **)error {
+    if (![NSPropertyListSerialization propertyList:prefs isValidForFormat:NSPropertyListBinaryFormat_v1_0]) {
+        MKSetConfigError(error, @"配置包含无法保存的值。");
+        return NO;
+    }
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:prefs format:NSPropertyListBinaryFormat_v1_0 options:0 error:error];
+    if (!data) return NO;
     NSString *path = [self resolvedPrefsPath];
-    NSString *dir = [path stringByDeletingLastPathComponent];
-    [[NSFileManager defaultManager] createDirectoryAtPath:dir
-                              withIntermediateDirectories:YES
-                                               attributes:nil
-                                                    error:nil];
-    return [prefs writeToFile:path atomically:YES];
+    if (![[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
+                                   withIntermediateDirectories:YES attributes:nil error:error]) return NO;
+    return [data writeToFile:path options:NSDataWritingAtomic error:error];
 }
 
-+ (void)resetAllPreferences {
-    [[NSFileManager defaultManager] removeItemAtPath:[self resolvedPrefsPath] error:nil];
++ (BOOL)setEnabled:(BOOL)enabled error:(NSError **)error {
+    NSMutableDictionary *prefs = [self loadRawPreferences];
+    prefs[@"enabled"] = @(enabled);
+    return [self saveRawPreferences:prefs error:error];
+}
+
++ (BOOL)resetAllPreferencesWithError:(NSError **)error {
+    NSError *removeError = nil;
+    if ([[NSFileManager defaultManager] removeItemAtPath:[self resolvedPrefsPath] error:&removeError]) return YES;
+    if ([removeError.domain isEqualToString:NSCocoaErrorDomain] && removeError.code == NSFileNoSuchFileError) return YES;
+    if (error) *error = removeError;
+    return NO;
+}
+
++ (NSString *)JSONFromDictionary:(NSDictionary *)value {
+    if (![NSJSONSerialization isValidJSONObject:value]) return nil;
+    NSData *data = [NSJSONSerialization dataWithJSONObject:value options:NSJSONWritingPrettyPrinted error:NULL];
+    return data ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+}
+
++ (NSDictionary *)dictionaryFromJSON:(NSString *)text error:(NSError **)error {
+    NSData *data = [text dataUsingEncoding:NSUTF8StringEncoding];
+    if (data.length > 0) {
+        id object = [NSJSONSerialization JSONObjectWithData:data options:0 error:error];
+        if ([object isKindOfClass:[NSDictionary class]]) return object;
+        if (!object) return nil;
+    }
+    MKSetConfigError(error, @"剪贴板内容必须是一个 JSON 对象。");
+    return nil;
 }
 
 + (nullable NSString *)exportFullBackupJSON {
-    NSDictionary *prefs = [self loadRawPreferences];
-    NSData *data = [NSJSONSerialization dataWithJSONObject:prefs options:NSJSONWritingPrettyPrinted error:nil];
-    if (!data) return nil;
-    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return [self JSONFromDictionary:[self loadRawPreferences]];
 }
 
 + (BOOL)importFullBackupFromJSON:(NSString *)jsonString error:(NSError **)error {
-    NSData *data = [jsonString dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data) return NO;
-    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:error];
-    if (![obj isKindOfClass:[NSDictionary class]]) return NO;
-    NSDictionary *incoming = (NSDictionary *)obj;
-    if (!incoming[@"apps"] && !incoming[@"templates"]) return NO;
-    return [self saveRawPreferences:incoming];
+    NSDictionary *incoming = [self dictionaryFromJSON:jsonString error:error];
+    if (!incoming) return NO;
+    if (!incoming[@"apps"] && !incoming[@"templates"]) {
+        MKSetConfigError(error, @"备份必须包含 apps 或 templates。");
+        return NO;
+    }
+    NSDictionary *prefs = [self normalizedPreferences:incoming strict:YES error:error];
+    return prefs && [self saveRawPreferences:prefs error:error];
+}
+
++ (NSDictionary *)displayTemplate:(NSDictionary *)entry forKey:(NSString *)key {
+    NSMutableDictionary *copy = [entry mutableCopy];
+    copy[@"key"] = key;
+    if (![copy[@"title"] length]) copy[@"title"] = key;
+    copy[@"builtin"] = @NO;
+    return copy;
 }
 
 + (NSArray<NSDictionary<NSString *, id> *> *)allTemplates {
     NSMutableArray *result = [[self builtInTemplates] mutableCopy];
-    NSDictionary *prefs = [self loadRawPreferences];
-    NSDictionary *custom = prefs[@"templates"];
-    if ([custom isKindOfClass:[NSDictionary class]]) {
-        NSArray<NSString *> *keys = [[custom allKeys] sortedArrayUsingSelector:@selector(localizedCaseInsensitiveCompare:)];
-        for (NSString *key in keys) {
-            NSDictionary *entry = custom[key];
-            if (![entry isKindOfClass:[NSDictionary class]]) continue;
-            NSMutableDictionary *copy = [entry mutableCopy];
-            copy[@"key"] = key;
-            if (!copy[@"title"]) copy[@"title"] = key;
-            copy[@"builtin"] = @NO;
-            [result addObject:copy];
-        }
-    }
+    NSDictionary *custom = [self loadRawPreferences][@"templates"];
+    NSMutableArray<NSDictionary *> *customTemplates = [NSMutableArray array];
+    for (NSString *key in custom) [customTemplates addObject:[self displayTemplate:custom[key] forKey:key]];
+    [customTemplates sortUsingComparator:^NSComparisonResult(NSDictionary *left, NSDictionary *right) {
+        NSComparisonResult titleOrder = [left[@"title"] localizedCaseInsensitiveCompare:right[@"title"]];
+        return titleOrder == NSOrderedSame ? [left[@"key"] compare:right[@"key"]] : titleOrder;
+    }];
+    [result addObjectsFromArray:customTemplates];
     return result;
 }
 
-+ (nullable NSDictionary<NSString *, id> *)templateForKey:(NSString *)key {
-    if (key.length == 0) return nil;
-    for (NSDictionary *tpl in [self allTemplates]) {
-        if ([tpl[@"key"] isEqualToString:key]) {
-            return tpl;
-        }
-    }
-    return nil;
++ (NSDictionary<NSString *, NSDictionary *> *)templatesByKeyForPreferences:(NSDictionary *)prefs {
+    NSMutableDictionary *result = [[self builtInTemplatesByKey] mutableCopy];
+    NSDictionary *custom = prefs[@"templates"];
+    for (NSString *key in custom) result[key] = [self displayTemplate:custom[key] forKey:key];
+    return result;
+}
+
++ (NSDictionary<NSString *, id> *)templateForAppConfig:(NSDictionary *)appCfg preferences:(NSDictionary *)prefs templatesByKey:(NSDictionary *)templatesByKey {
+    NSString *key = appCfg[@"template"];
+    if (key.length == 0) key = prefs[@"defaultTemplate"];
+    return templatesByKey[key ?: MKDefaultTemplateKey] ?: templatesByKey[MKDefaultTemplateKey];
 }
 
 + (NSMutableDictionary *)appConfigForBundleID:(NSString *)bundleID {
     NSDictionary *prefs = [self loadRawPreferences];
     NSDictionary *apps = prefs[@"apps"];
-    if ([apps isKindOfClass:[NSDictionary class]] && [apps[bundleID] isKindOfClass:[NSDictionary class]]) {
-        return [apps[bundleID] mutableCopy];
-    }
-    return [@{
-        @"enabled": @NO,
-        @"template": prefs[@"defaultTemplate"] ?: @"iphone16pm",
-        @"spoofIDFV": @NO,
-        @"spoofIDFA": @NO
-    } mutableCopy];
+    return [apps[bundleID] mutableCopy] ?: [@{@"enabled": @NO, @"spoofIDFV": @NO, @"spoofIDFA": @NO} mutableCopy];
 }
 
-+ (void)saveAppConfig:(NSDictionary *)appCfg forBundleID:(NSString *)bundleID {
-    if (bundleID.length == 0) return;
++ (BOOL)saveAppConfig:(NSDictionary *)appCfg forBundleID:(NSString *)bundleID error:(NSError **)error {
+    NSDictionary *validated = [self normalizedEntry:appCfg template:NO strict:YES error:error];
+    if (!validated) return NO;
     NSMutableDictionary *prefs = [self loadRawPreferences];
-    NSMutableDictionary *apps = [prefs[@"apps"] isKindOfClass:[NSDictionary class]]
-        ? [prefs[@"apps"] mutableCopy]
-        : [NSMutableDictionary dictionary];
-    apps[bundleID] = appCfg;
-    prefs[@"apps"] = apps;
-    [self saveRawPreferences:prefs];
+    NSMutableDictionary *apps = prefs[@"apps"];
+    apps[bundleID] = validated;
+    return [self saveRawPreferences:prefs error:error];
 }
 
-+ (void)removeAppConfigForBundleID:(NSString *)bundleID {
-    if (bundleID.length == 0) return;
++ (BOOL)removeAppConfigForBundleID:(NSString *)bundleID error:(NSError **)error {
     NSMutableDictionary *prefs = [self loadRawPreferences];
-    if (![prefs[@"apps"] isKindOfClass:[NSDictionary class]]) return;
-    NSMutableDictionary *apps = [prefs[@"apps"] mutableCopy];
+    NSMutableDictionary *apps = prefs[@"apps"];
+    if (!apps[bundleID]) return YES;
     [apps removeObjectForKey:bundleID];
-    prefs[@"apps"] = apps;
-    [self saveRawPreferences:prefs];
+    return [self saveRawPreferences:prefs error:error];
 }
 
-+ (NSUInteger)configuredAppCount {
-    NSDictionary *prefs = [self loadRawPreferences];
++ (BOOL)createCustomTemplate:(NSDictionary *)tpl error:(NSError **)error {
+    NSDictionary *validated = [self normalizedEntry:tpl template:YES strict:YES error:error];
+    if (!validated) return NO;
+    NSMutableDictionary *prefs = [self loadRawPreferences];
+    NSMutableDictionary *custom = prefs[@"templates"];
+    NSString *key = MKUniqueTemplateKey([NSUUID UUID].UUIDString, custom, [self builtInTemplatesByKey]);
+    custom[key] = validated;
+    return [self saveRawPreferences:prefs error:error];
+}
+
++ (BOOL)saveAppConfig:(NSDictionary *)appCfg forBundleID:(NSString *)bundleID asTemplateNamed:(NSString *)name error:(NSError **)error {
+    NSDictionary *validatedApp = [self normalizedEntry:appCfg template:NO strict:YES error:error];
+    if (!validatedApp) return NO;
+    NSMutableDictionary *prefs = [self loadRawPreferences];
+    NSDictionary *templates = [self templatesByKeyForPreferences:prefs];
+    NSDictionary *base = [self templateForAppConfig:validatedApp preferences:prefs templatesByKey:templates];
+    NSMutableDictionary *tpl = [base mutableCopy];
+    tpl[@"title"] = name;
+    for (NSString *key in MKProfileKeys()) {
+        id value = validatedApp[key];
+        if (MKProfileValueOverridesTemplate(key, value)) tpl[key] = value;
+    }
+    NSDictionary *validated = [self normalizedEntry:tpl template:YES strict:YES error:error];
+    if (!validated) return NO;
+    NSMutableDictionary *custom = prefs[@"templates"];
+    NSMutableDictionary *apps = prefs[@"apps"];
+    NSString *key = MKUniqueTemplateKey([NSUUID UUID].UUIDString, custom, [self builtInTemplatesByKey]);
+    custom[key] = validated;
+    NSMutableDictionary *updated = [validatedApp mutableCopy];
+    updated[@"template"] = key;
+    apps[bundleID] = updated;
+    return [self saveRawPreferences:prefs error:error];
+}
+
++ (NSArray<NSString *> *)bundleIDsUsingTemplate:(NSString *)key preferences:(NSDictionary *)prefs {
     NSDictionary *apps = prefs[@"apps"];
-    if (![apps isKindOfClass:[NSDictionary class]]) return 0;
-    NSUInteger count = 0;
-    for (NSString *bid in apps) {
-        NSDictionary *cfg = apps[bid];
-        if ([cfg isKindOfClass:[NSDictionary class]] && [cfg[@"enabled"] boolValue]) {
-            count++;
+    NSMutableArray<NSString *> *result = [NSMutableArray array];
+    for (NSString *bundleID in apps) {
+        NSString *bound = apps[bundleID][@"template"];
+        if (bound.length == 0) bound = prefs[@"defaultTemplate"];
+        if ([key isEqualToString:bound]) [result addObject:bundleID];
+    }
+    return [result sortedArrayUsingSelector:@selector(compare:)];
+}
+
++ (BOOL)deleteCustomTemplateForKey:(NSString *)key replacement:(nullable NSString *)replacement error:(NSError **)error {
+    NSMutableDictionary *prefs = [self loadRawPreferences];
+    NSMutableDictionary *custom = prefs[@"templates"];
+    if (!custom[key]) return YES;
+    NSArray *bundleIDs = [self bundleIDsUsingTemplate:key preferences:prefs];
+    BOOL isDefault = [prefs[@"defaultTemplate"] isEqualToString:key];
+    if (isDefault || bundleIDs.count > 0) {
+        NSDictionary *templates = [self templatesByKeyForPreferences:prefs];
+        if (replacement.length == 0 || [replacement isEqualToString:key] || !templates[replacement]) {
+            MKSetConfigError(error, @"此模板仍在使用，请选择替换模板后再删除。");
+            return NO;
+        }
+        if (isDefault) prefs[@"defaultTemplate"] = replacement;
+        NSMutableDictionary *apps = prefs[@"apps"];
+        for (NSString *bundleID in bundleIDs) {
+            NSMutableDictionary *app = [apps[bundleID] mutableCopy];
+            if ([app[@"template"] length] > 0) {
+                app[@"template"] = replacement;
+                apps[bundleID] = app;
+            }
         }
     }
-    return count;
-}
-
-+ (BOOL)saveCustomTemplate:(NSDictionary *)tpl forKey:(NSString *)key {
-    if (key.length == 0) return NO;
-    NSMutableDictionary *prefs = [self loadRawPreferences];
-    NSMutableDictionary *custom = [prefs[@"templates"] isKindOfClass:[NSDictionary class]]
-        ? [prefs[@"templates"] mutableCopy]
-        : [NSMutableDictionary dictionary];
-    custom[key] = tpl;
-    prefs[@"templates"] = custom;
-    return [self saveRawPreferences:prefs];
-}
-
-+ (void)deleteCustomTemplateForKey:(NSString *)key {
-    if (key.length == 0) return;
-    NSMutableDictionary *prefs = [self loadRawPreferences];
-    if (![prefs[@"templates"] isKindOfClass:[NSDictionary class]]) return;
-    NSMutableDictionary *custom = [prefs[@"templates"] mutableCopy];
     [custom removeObjectForKey:key];
-    prefs[@"templates"] = custom;
-    [self saveRawPreferences:prefs];
+    return [self saveRawPreferences:prefs error:error];
 }
 
 + (nullable NSString *)exportCustomTemplatesJSON {
-    NSDictionary *prefs = [self loadRawPreferences];
-    NSDictionary *custom = [prefs[@"templates"] isKindOfClass:[NSDictionary class]] ? prefs[@"templates"] : @{};
-    NSData *data = [NSJSONSerialization dataWithJSONObject:custom options:NSJSONWritingPrettyPrinted error:nil];
-    if (!data) return nil;
-    return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+    return [self JSONFromDictionary:[self loadRawPreferences][@"templates"]];
 }
 
 + (NSInteger)importCustomTemplatesFromJSON:(NSString *)jsonString error:(NSError **)error {
-    NSData *data = [jsonString dataUsingEncoding:NSUTF8StringEncoding];
-    if (!data) return -1;
-    id obj = [NSJSONSerialization JSONObjectWithData:data options:0 error:error];
-    if (![obj isKindOfClass:[NSDictionary class]]) return -1;
-
-    NSDictionary *incoming = (NSDictionary *)obj;
+    NSDictionary *object = [self dictionaryFromJSON:jsonString error:error];
+    if (!object) return -1;
+    NSDictionary *incoming = [self normalizedEntries:object template:YES strict:YES error:error];
+    if (!incoming) return -1;
     NSMutableDictionary *prefs = [self loadRawPreferences];
-    NSMutableDictionary *custom = [prefs[@"templates"] isKindOfClass:[NSDictionary class]]
-        ? [prefs[@"templates"] mutableCopy]
-        : [NSMutableDictionary dictionary];
-
+    NSMutableDictionary *custom = prefs[@"templates"];
+    NSDictionary *builtIn = [self builtInTemplatesByKey];
     NSInteger imported = 0;
-    for (NSString *key in incoming) {
-        id val = incoming[key];
-        if ([key isKindOfClass:[NSString class]] && key.length > 0 && [val isKindOfClass:[NSDictionary class]]) {
-            custom[key] = val;
-            imported++;
+    for (NSString *key in [[incoming allKeys] sortedArrayUsingSelector:@selector(compare:)]) {
+        NSDictionary *entry = incoming[key];
+        NSString *destination = key;
+        NSUInteger suffix = 2;
+        while (builtIn[destination] || (custom[destination] && ![custom[destination] isEqual:entry])) {
+            if (![entry[@"title"] length]) {
+                NSMutableDictionary *named = [entry mutableCopy];
+                named[@"title"] = key;
+                entry = named;
+            }
+            do {
+                destination = [NSString stringWithFormat:@"%@-%lu", key, (unsigned long)suffix++];
+            } while (incoming[destination]);
         }
+        if (custom[destination]) continue;
+        custom[destination] = entry;
+        imported++;
     }
-    prefs[@"templates"] = custom;
-    [self saveRawPreferences:prefs];
+    if (imported > 0 && ![self saveRawPreferences:prefs error:error]) return -1;
     return imported;
 }
 
@@ -252,11 +470,10 @@ NSString * const kMorphKitPrefsPath = @"/var/mobile/Library/Preferences/com.sian
         return nil;
     }
 
-    NSString *tplKey = [self nonEmptyString:appCfg[@"template"] fallback:prefs[@"defaultTemplate"]];
-    NSDictionary *tpl = [self templateForKey:tplKey] ?: [self builtInTemplates].firstObject;
+    NSDictionary *tpl = [self templateForAppConfig:appCfg preferences:prefs templatesByKey:[self templatesByKeyForPreferences:prefs]];
 
     MKDeviceProfile *profile = [[MKDeviceProfile alloc] init];
-    profile.templateKey = tplKey.length > 0 ? tplKey : @"iphone16pm";
+    profile.templateKey = tpl[@"key"];
     profile.displayName = [self nonEmptyString:tpl[@"title"] fallback:profile.templateKey];
     profile.machine = [self nonEmptyString:appCfg[@"machine"] fallback:tpl[@"machine"]];
     profile.hwModel = [self nonEmptyString:appCfg[@"hwModel"] fallback:tpl[@"hwModel"]];
@@ -277,13 +494,14 @@ NSString * const kMorphKitPrefsPath = @"/var/mobile/Library/Preferences/com.sian
     double tplScale = [tpl[@"screenScale"] doubleValue];
     profile.screenScale = appScale > 0 ? appScale : tplScale;
 
-    NSString *loc = [self nonEmptyString:appCfg[@"localeID"] fallback:tpl[@"localeID"]];
+    // An absent override inherits the template. An explicit empty value follows the system.
+    NSString *loc = appCfg[@"localeID"] ?: tpl[@"localeID"];
     profile.localeID = loc.length > 0 ? loc : nil;
 
-    NSString *tz = [self nonEmptyString:appCfg[@"timeZoneID"] fallback:tpl[@"timeZoneID"]];
+    NSString *tz = appCfg[@"timeZoneID"] ?: tpl[@"timeZoneID"];
     profile.timeZoneID = tz.length > 0 ? tz : nil;
 
-    NSString *carrierKey = [self nonEmptyString:appCfg[@"carrierKey"] fallback:tpl[@"carrierKey"]];
+    NSString *carrierKey = appCfg[@"carrierKey"] ?: tpl[@"carrierKey"];
     if (carrierKey.length > 0) {
         for (NSDictionary *cp in [self carrierPresets]) {
             if ([cp[@"key"] isEqualToString:carrierKey]) {
