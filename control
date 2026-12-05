@@ -1,0 +1,9 @@
+Package: com.sian.morphkit
+Name: MorphKit
+Version: 1.3.0
+Architecture: iphoneos-arm64
+Description: Per-app device model, CPU, memory, screen scale, carrier, locale, IDFV & IDFA spoofer for Rootless iOS (Dopamine / ElleKit)
+Maintainer: sian
+Author: sian
+Section: Tweaks
+Depends: mobilesubstrate (>= 0.9.5000) | org.coolstar.ellekit, preferenceloader

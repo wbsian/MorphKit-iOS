@@ -1,0 +1,89 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>items</key>
+	<array>
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>MorphKit · by sian</string>
+			<key>footerText</key>
+			<string>支持为每个 App 单独配置机型、系统版本、CPU/内存、屏幕缩放比、运营商、地区时区与独立 IDFV/IDFA；未启用应用零 Hook。修改后划掉重开目标应用即可生效。</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSSwitchCell</string>
+			<key>default</key>
+			<true/>
+			<key>defaults</key>
+			<string>com.sian.morphkit</string>
+			<key>key</key>
+			<string>enabled</string>
+			<key>label</key>
+			<string>启用 MorphKit</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>核心管理</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>MKAppListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>应用独立配置</string>
+		</dict>
+		<dict>
+			<key>cell</key>
+			<string>PSLinkCell</string>
+			<key>detail</key>
+			<string>MKTemplateListController</string>
+			<key>isController</key>
+			<true/>
+			<key>label</key>
+			<string>机型模板管理（新建 / 导入导出）</string>
+		</dict>
+
+		<dict>
+			<key>cell</key>
+			<string>PSGroupCell</string>
+			<key>label</key>
+			<string>备份与维护</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>backupFullConfig</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>备份全部配置到剪贴板 (JSON)</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>restoreFullConfig</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>从剪贴板恢复全部配置</string>
+		</dict>
+		<dict>
+			<key>action</key>
+			<string>resetConfig</string>
+			<key>cell</key>
+			<string>PSButtonCell</string>
+			<key>label</key>
+			<string>重置全部配置</string>
+		</dict>
+	</array>
+	<key>title</key>
+	<string>MorphKit</string>
+</dict>
+</plist>
