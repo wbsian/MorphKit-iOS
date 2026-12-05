@@ -10,7 +10,7 @@
 @property (nonatomic, copy) NSString *bundleID;
 @property (nonatomic, copy) NSString *appName;
 @property (nonatomic, strong) NSMutableDictionary *appCfg;
-@property (nonatomic, assign) BOOL clearingAppData;
+@property (nonatomic, assign) BOOL resettingAppData;
 - (instancetype)initWithBundleID:(NSString *)bundleID appName:(NSString *)appName;
 @end
 
@@ -75,7 +75,7 @@
 }
 
 - (NSString *)tableView:(UITableView *)tableView titleForFooterInSection:(NSInteger)section {
-    return section == 5 ? @"清除该 App 独立容器中的文件、缓存和本地偏好。" : nil;
+    return section == 5 ? @"保留 App 安装，清除独立容器中的本地数据。" : nil;
 }
 
 - (NSArray<NSDictionary<NSString *, NSString *> *> *)overrideFields {
@@ -185,10 +185,10 @@
     }
 
     if (indexPath.section == 5) {
-        cell.textLabel.text = self.clearingAppData ? @"正在清除本地数据…" : @"清除本地数据";
-        cell.textLabel.textColor = self.clearingAppData ? [UIColor secondaryLabelColor] : [UIColor systemRedColor];
+        cell.textLabel.text = self.resettingAppData ? @"正在重置…" : @"恢复首次启动状态";
+        cell.textLabel.textColor = self.resettingAppData ? [UIColor secondaryLabelColor] : [UIColor systemRedColor];
         cell.textLabel.textAlignment = NSTextAlignmentCenter;
-        if (self.clearingAppData) {
+        if (self.resettingAppData) {
             UIActivityIndicatorView *spinner = [[UIActivityIndicatorView alloc] initWithActivityIndicatorStyle:UIActivityIndicatorViewStyleMedium];
             [spinner startAnimating];
             cell.accessoryView = spinner;
@@ -366,35 +366,51 @@
     }
 
     if (indexPath.section == 5) {
-        [self confirmClearingAppData];
+        [self confirmAppReset];
     }
 }
 
-- (void)confirmClearingAppData {
-    if (self.clearingAppData) return;
+- (void)confirmAppReset {
+    if (self.resettingAppData) return;
     NSString *bundleID = self.bundleID;
-    NSString *message = [NSString stringWithFormat:@"%@\n%@\n\n请先从多任务界面关闭该 App。清除后，独立容器中的文件、缓存和本地偏好将被删除，无法恢复。钥匙串、共享容器和云端数据由系统或 App 管理。", self.title, bundleID];
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"清除该 App 的本地数据？"
+    NSString *message = [NSString stringWithFormat:@"%@\n%@\n\n重置将尝试关闭 App，并永久删除其独立容器内的文件、缓存和偏好。App 会保持安装。钥匙串、共享容器或云端数据仍可能恢复登录状态。", self.title, bundleID];
+    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"恢复首次启动状态？"
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    [alert addAction:[UIAlertAction actionWithTitle:@"清除本地数据" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        self.clearingAppData = YES;
+    [alert addAction:[UIAlertAction actionWithTitle:@"重置 App 本地数据" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
+        self.resettingAppData = YES;
         [self.tableView reloadData];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSError *error = nil;
-            BOOL cleared = [MKAppData clearLocalDataForBundleID:bundleID error:&error];
+            BOOL reset = [MKAppData resetForFirstLaunchForBundleID:bundleID error:&error];
             dispatch_async(dispatch_get_main_queue(), ^{
-                self.clearingAppData = NO;
+                self.resettingAppData = NO;
                 [self.tableView reloadData];
                 if (self.view.window && self.navigationController.topViewController == self) {
-                    [self showMessageTitle:cleared ? @"已清除本地数据" : @"清理未完成"
-                                  message:cleared ? self.title : error.localizedDescription];
+                    if (reset) {
+                        [self showAppResetResultForBundleID:bundleID];
+                    } else {
+                        [self showMessageTitle:@"重置未完成" message:error.localizedDescription];
+                    }
                 }
             });
         });
     }]];
     [self presentViewController:alert animated:YES completion:nil];
+}
+
+- (void)showAppResetResultForBundleID:(NSString *)bundleID {
+    UIAlertController *result = [UIAlertController alertControllerWithTitle:@"本地数据已重置"
+                                                                    message:self.title
+                                                             preferredStyle:UIAlertControllerStyleAlert];
+    [result addAction:[UIAlertAction actionWithTitle:@"完成" style:UIAlertActionStyleCancel handler:nil]];
+    [result addAction:[UIAlertAction actionWithTitle:@"打开 App" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+        if (![MKAppData openAppForBundleID:bundleID]) {
+            [self showMessageTitle:@"无法打开 App" message:@"请返回主屏幕，手动打开该 App。"];
+        }
+    }]];
+    [self presentViewController:result animated:YES completion:nil];
 }
 
 @end

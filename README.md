@@ -7,7 +7,7 @@
 - **单应用独立配置**：按 `Bundle ID` 为每个 App 单独绑定不同机型模板或自定义字段，未启用应用零 Hook
 - **全链路一致性伪装**：同步覆盖 `UIDevice`、`NSProcessInfo`（含物理内存与 CPU 核心数）、`UIScreen`、`NSLocale`（含 `preferredLanguages`）、`NSTimeZone`、`CTCarrier` 运营商、`uname`、`sysctl`（MIB 整数接口）、`sysctlbyname` 与 `MGCopyAnswer`
 - **双标识隐私伪装**：支持按应用独立伪装并一键随机刷新 `IDFV` 与 `IDFA`
-- **按应用清理本地数据**：关闭目标 App 后，在其详情页选择「清除本地数据」，确认后删除独立容器中的文件、缓存和本地偏好。钥匙串、App 共享容器和云端数据由系统或 App 管理
+- **恢复 App 首次启动状态**：在应用详情页选择「恢复首次启动状态」。MorphKit 会尝试关闭目标 App，清除并复查独立容器中的文件、缓存和偏好。操作保留 App 安装和 MorphKit 配置，完成后可直接打开 App。钥匙串、共享容器和云端数据仍可能恢复登录状态
 - **多模板与全量备份**：内置 10 套常用苹果机型模板，支持在应用详情页「另存为新模板」、模板 JSON 导入导出以及整份配置的剪贴板一键备份/恢复
 - **原生设置页**：通过 PreferenceLoader 在 iOS「设置 → MorphKit」内配置，无需安装 AppList / AltList
 - **GitHub Actions 云端自动编译**：推送代码即可通过 macOS Runner + Theos 自动产出 Rootless `.deb`

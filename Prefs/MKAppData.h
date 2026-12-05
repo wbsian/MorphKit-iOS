@@ -6,7 +6,8 @@
 NS_ASSUME_NONNULL_BEGIN
 
 @interface MKAppData : NSObject
-+ (BOOL)clearLocalDataForBundleID:(NSString *)bundleID error:(NSError **)error;
++ (BOOL)resetForFirstLaunchForBundleID:(NSString *)bundleID error:(NSError **)error;
++ (BOOL)openAppForBundleID:(NSString *)bundleID;
 @end
 
 NS_ASSUME_NONNULL_END
