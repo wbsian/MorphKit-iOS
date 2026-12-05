@@ -34,7 +34,9 @@ jobs:
       - name: Build Rootless .deb package
         run: |
           export THEOS="$HOME/theos"
-          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless
+          SDK_VER=$(ls "$THEOS/sdks" | grep -oE 'iPhoneOS[0-9]+\.[0-9]+' | sed 's/iPhoneOS//' | sort -V | tail -n 1)
+          echo "Using patched SDK: iPhoneOS${SDK_VER}.sdk"
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless TARGET="iphone:clang:${SDK_VER}:15.0"
 
       - name: Upload Rootless .deb Artifact
         uses: actions/upload-artifact@v4
