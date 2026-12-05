@@ -53,7 +53,7 @@ extern NSString * const kMorphKitPrefsDomain;
 + (BOOL)saveAppConfig:(NSDictionary *)appCfg forBundleID:(NSString *)bundleID error:(NSError **)error;
 + (BOOL)removeAppConfigForBundleID:(NSString *)bundleID error:(NSError **)error;
 
-+ (BOOL)createCustomTemplate:(NSDictionary *)tpl error:(NSError **)error;
++ (BOOL)saveCustomTemplate:(NSDictionary *)tpl forKey:(nullable NSString *)key error:(NSError **)error;
 + (BOOL)saveAppConfig:(NSDictionary *)appCfg
           forBundleID:(NSString *)bundleID
     asTemplateNamed:(NSString *)name

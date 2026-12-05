@@ -2,7 +2,9 @@
 // Copyright (c) 2026 sian (MorphKit-iOS)
 
 #import "MKTemplateListController.h"
+#import "MKAppearance.h"
 #import "MKConfig.h"
+#import "MKManualConfigController.h"
 
 @interface MKTemplateListController () <UISearchResultsUpdating>
 @property (nonatomic, strong) NSArray<NSDictionary<NSString *, id> *> *templates;
@@ -11,6 +13,7 @@
 @property (nonatomic, copy) NSString *selectedKey;
 @property (nonatomic, copy) NSString *excludedKey;
 @property (nonatomic, copy) MKTemplateSelectionHandler onSelect;
+@property (nonatomic, assign) BOOL choosingBase;
 @end
 
 @implementation MKTemplateListController
@@ -30,12 +33,21 @@
     return self;
 }
 
+- (instancetype)initForChoosingBaseWithSelectedKey:(NSString *)selectedKey onSelect:(MKTemplateSelectionHandler)onSelect {
+    self = [self initWithSelectedKey:selectedKey excludedKey:nil title:@"选择起始模板" onSelect:onSelect];
+    if (self) _choosingBase = YES;
+    return self;
+}
+
 - (void)viewDidLoad {
     [super viewDidLoad];
+    MKApplyTableAppearance(self.tableView);
     if (!self.onSelect) {
         self.title = @"机型模板管理";
-        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc] initWithBarButtonSystemItem:UIBarButtonSystemItemAdd
-                                                                                             target:self action:@selector(showActions)];
+        self.navigationItem.rightBarButtonItem = [[UIBarButtonItem alloc]
+            initWithImage:[UIImage systemImageNamed:@"ellipsis.circle"] style:UIBarButtonItemStylePlain
+                   target:self action:@selector(showActions)];
+        self.navigationItem.rightBarButtonItem.accessibilityLabel = @"导入或导出模板";
     }
     self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.searchController.searchResultsUpdater = self;
@@ -44,6 +56,32 @@
     self.navigationItem.searchController = self.searchController;
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     self.definesPresentationContext = YES;
+    if (!self.excludedKey && !self.choosingBase) {
+        [self addCreateTemplateHeader];
+    }
+}
+
+- (void)addCreateTemplateHeader {
+    UIButtonConfiguration *configuration = [UIButtonConfiguration tintedButtonConfiguration];
+    configuration.title = @"新建自定义模板";
+    configuration.image = [UIImage systemImageNamed:@"plus"];
+    configuration.imagePadding = 8;
+    UIButton *button = [UIButton buttonWithConfiguration:configuration primaryAction:nil];
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [button addTarget:self action:@selector(openNewTemplate) forControlEvents:UIControlEventTouchUpInside];
+    UIView *header = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 62)];
+    [header addSubview:button];
+    [NSLayoutConstraint activateConstraints:@[
+        [button.leadingAnchor constraintEqualToAnchor:header.layoutMarginsGuide.leadingAnchor],
+        [button.trailingAnchor constraintEqualToAnchor:header.layoutMarginsGuide.trailingAnchor],
+        [button.centerYAnchor constraintEqualToAnchor:header.centerYAnchor],
+        [button.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+    ]];
+    self.tableView.tableHeaderView = header;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
     [self reloadTemplates];
 }
 
@@ -64,13 +102,13 @@
         NSMutableArray *section = [tpl[@"builtin"] boolValue] ? builtIn : custom;
         [section addObject:tpl];
     }
-    self.visibleSections = @[builtIn, custom];
+    self.visibleSections = @[custom, builtIn];
     if (builtIn.count == 0 && custom.count == 0) {
         UILabel *empty = [UILabel new];
         empty.text = @"没有找到匹配的模板";
         empty.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
         empty.adjustsFontForContentSizeCategory = YES;
-        empty.textColor = [UIColor secondaryLabelColor];
+        empty.textColor = MKSecondaryTextColor();
         empty.textAlignment = NSTextAlignmentCenter;
         self.tableView.backgroundView = empty;
     } else {
@@ -89,9 +127,6 @@
     UIAlertController *sheet = [UIAlertController alertControllerWithTitle:@"模板操作"
                                                                    message:nil
                                                             preferredStyle:UIAlertControllerStyleActionSheet];
-    [sheet addAction:[UIAlertAction actionWithTitle:@"新建自定义模板" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
-        [self promptNewTemplate];
-    }]];
     [sheet addAction:[UIAlertAction actionWithTitle:@"从剪贴板导入 JSON 模板" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
         NSString *clip = [UIPasteboard generalPasteboard].string ?: @"";
         NSError *err = nil;
@@ -119,67 +154,11 @@
     [self presentViewController:sheet animated:YES completion:nil];
 }
 
-- (void)promptNewTemplate {
-    UIAlertController *alert = [UIAlertController alertControllerWithTitle:@"新建自定义模板"
-                                                                   message:@"填写机型标识与系统版本"
-                                                            preferredStyle:UIAlertControllerStyleAlert];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"模板名称（如 my_iphone16）"; }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"机型标识（如 iPhone17,2）"; }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"系统版本（如 18.2）"; }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"构建号（如 22C152）"; }];
-    [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) { tf.placeholder = @"内存 GB / CPU 核数（如 8/6，可选）"; }];
-
-    [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-    __weak UIAlertController *weakAlert = alert;
-    [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
-        NSArray<UITextField *> *fields = weakAlert.textFields;
-        NSCharacterSet *whitespace = [NSCharacterSet whitespaceAndNewlineCharacterSet];
-        NSString *name = [fields[0].text stringByTrimmingCharactersInSet:whitespace];
-        NSString *machine = [fields[1].text stringByTrimmingCharactersInSet:whitespace];
-        NSString *sysVer = [fields[2].text stringByTrimmingCharactersInSet:whitespace];
-        NSString *build = [fields[3].text stringByTrimmingCharactersInSet:whitespace];
-        NSString *hwSpec = [fields[4].text stringByTrimmingCharactersInSet:whitespace];
-
-        if (name.length == 0 || machine.length == 0) {
-            [self showToastTitle:@"字段不完整" message:@"模板名称和机型标识不能为空"];
-            return;
-        }
-        NSMutableDictionary *tpl = [@{
-            @"title": name,
-            @"machine": machine,
-            @"deviceName": name
-        } mutableCopy];
-        if (sysVer.length > 0) tpl[@"systemVersion"] = sysVer;
-        if (build.length > 0) tpl[@"buildVersion"] = build;
-        if (hwSpec.length > 0) {
-            NSArray<NSString *> *parts = [hwSpec componentsSeparatedByString:@"/"];
-            NSArray<NSString *> *keys = @[@"memSizeGB", @"cpuCores"];
-            BOOL valid = parts.count <= keys.count;
-            BOOL hasValue = NO;
-            for (NSUInteger index = 0; valid && index < parts.count; index++) {
-                NSString *part = [parts[index] stringByTrimmingCharactersInSet:whitespace];
-                if (part.length == 0) continue;
-                NSNumber *number = [MKConfig validatedOverrideNumberForKey:keys[index] value:part];
-                valid = number && number.longLongValue > 0;
-                if (valid) {
-                    tpl[keys[index]] = number;
-                    hasValue = YES;
-                }
-            }
-            if (!valid || !hasValue) {
-                [self showToastTitle:@"数值无效" message:@"内存和 CPU 核数必须是有效的正整数，例如 8/6。"];
-                return;
-            }
-        }
-
-        NSError *error = nil;
-        if ([MKConfig createCustomTemplate:tpl error:&error]) {
-            [self reloadTemplates];
-        } else {
-            [self showToastTitle:@"保存失败" message:error.localizedDescription];
-        }
-    }]];
-    [self presentViewController:alert animated:YES completion:nil];
+- (void)openNewTemplate {
+    self.searchController.active = NO;
+    self.searchController.searchBar.text = @"";
+    MKManualConfigController *editor = [[MKManualConfigController alloc] initForTemplate:nil];
+    [self.navigationController pushViewController:editor animated:YES];
 }
 
 - (NSInteger)numberOfSectionsInTableView:(UITableView *)tableView {
@@ -188,7 +167,7 @@
 
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     if (self.visibleSections[section].count == 0) return nil;
-    return section == 0 ? @"内置模板" : @"自定义模板";
+    return section == 0 ? @"自定义模板" : @"内置模板";
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -204,9 +183,12 @@
     UITableViewCell *cell = [tableView dequeueReusableCellWithIdentifier:cellID];
     if (!cell) {
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleSubtitle reuseIdentifier:cellID];
+        cell.backgroundColor = MKCardColor();
+        cell.imageView.image = [UIImage systemImageNamed:@"doc.text.fill"];
+        cell.imageView.tintColor = MKAccentColor();
         cell.textLabel.adjustsFontForContentSizeCategory = YES;
         cell.textLabel.numberOfLines = 0;
-        cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+        cell.detailTextLabel.textColor = MKSecondaryTextColor();
         cell.detailTextLabel.font = [UIFont preferredFontForTextStyle:UIFontTextStyleFootnote];
         cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
         cell.detailTextLabel.numberOfLines = 0;
@@ -221,8 +203,9 @@
     if ([tpl[@"cpuCores"] unsignedIntegerValue] > 0) [details addObject:[NSString stringWithFormat:@"%@ 核", tpl[@"cpuCores"]]];
     cell.detailTextLabel.text = [details componentsJoinedByString:@" · "];
     BOOL selected = [tpl[@"key"] isEqualToString:self.selectedKey];
-    cell.accessoryType = selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone;
-    cell.selectionStyle = self.onSelect ? UITableViewCellSelectionStyleDefault : UITableViewCellSelectionStyleNone;
+    cell.accessoryType = self.onSelect
+        ? (selected ? UITableViewCellAccessoryCheckmark : UITableViewCellAccessoryNone)
+        : UITableViewCellAccessoryDisclosureIndicator;
     if (selected) cell.accessibilityTraits |= UIAccessibilityTraitSelected;
     else cell.accessibilityTraits &= ~UIAccessibilityTraitSelected;
     return cell;
@@ -230,9 +213,16 @@
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
-    if (!self.onSelect) return;
+    NSDictionary *template = [self templateAtIndexPath:indexPath];
+    if (!self.onSelect) {
+        self.searchController.active = NO;
+        MKManualConfigController *editor = [[MKManualConfigController alloc] initForTemplate:template];
+        [self.navigationController pushViewController:editor animated:YES];
+        return;
+    }
     NSError *error = nil;
-    if (self.onSelect([self templateAtIndexPath:indexPath][@"key"], &error)) {
+    if (self.onSelect(template[@"key"], &error)) {
+        self.searchController.active = NO;
         [self.navigationController popViewControllerAnimated:YES];
     } else {
         [self showToastTitle:@"操作失败" message:error.localizedDescription];

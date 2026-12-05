@@ -329,12 +329,16 @@ static NSString *MKUniqueTemplateKey(NSString *key, NSDictionary *templates, NSD
     return [self saveRawPreferences:prefs error:error];
 }
 
-+ (BOOL)createCustomTemplate:(NSDictionary *)tpl error:(NSError **)error {
++ (BOOL)saveCustomTemplate:(NSDictionary *)tpl forKey:(NSString *)key error:(NSError **)error {
     NSDictionary *validated = [self normalizedEntry:tpl template:YES strict:YES error:error];
     if (!validated) return NO;
     NSMutableDictionary *prefs = [self loadRawPreferences];
     NSMutableDictionary *custom = prefs[@"templates"];
-    NSString *key = MKUniqueTemplateKey([NSUUID UUID].UUIDString, custom, [self builtInTemplatesByKey]);
+    if (key && !custom[key]) {
+        MKSetConfigError(error, @"此自定义模板已不存在。");
+        return NO;
+    }
+    if (!key) key = MKUniqueTemplateKey([NSUUID UUID].UUIDString, custom, [self builtInTemplatesByKey]);
     custom[key] = validated;
     return [self saveRawPreferences:prefs error:error];
 }

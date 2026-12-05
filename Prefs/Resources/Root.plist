@@ -8,9 +8,9 @@
 			<key>cell</key>
 			<string>PSGroupCell</string>
 			<key>label</key>
-			<string>MorphKit · by sian</string>
+			<string>模块</string>
 			<key>footerText</key>
-			<string>支持为每个 App 单独配置机型、系统版本、CPU/内存、屏幕缩放比、运营商、地区时区与独立 IDFV/IDFA；未启用应用零 Hook。修改后划掉重开目标应用即可生效。</string>
+			<string>修改后关闭并重新打开目标应用，设置即可生效。</string>
 		</dict>
 		<dict>
 			<key>cell</key>
@@ -23,33 +23,6 @@
 			<string>enabled</string>
 			<key>label</key>
 			<string>启用 MorphKit</string>
-		</dict>
-
-		<dict>
-			<key>cell</key>
-			<string>PSGroupCell</string>
-			<key>label</key>
-			<string>核心管理</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>MKAppListController</string>
-			<key>isController</key>
-			<true/>
-			<key>label</key>
-			<string>应用独立配置</string>
-		</dict>
-		<dict>
-			<key>cell</key>
-			<string>PSLinkCell</string>
-			<key>detail</key>
-			<string>MKTemplateListController</string>
-			<key>isController</key>
-			<true/>
-			<key>label</key>
-			<string>机型模板管理（新建 / 导入导出）</string>
 		</dict>
 
 		<dict>
@@ -84,6 +57,6 @@
 		</dict>
 	</array>
 	<key>title</key>
-	<string>MorphKit</string>
+	<string>设置</string>
 </dict>
 </plist>

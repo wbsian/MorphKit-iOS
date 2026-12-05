@@ -5,7 +5,7 @@ include $(THEOS)/makefiles/common.mk
 
 BUNDLE_NAME = MorphKitPrefs
 
-MorphKitPrefs_FILES = MKRootListController.m MKAppListController.m MKAppDetailController.m MKTemplateListController.m MKAppData.m ../src/MKConfig.m
+MorphKitPrefs_FILES = MKRootListController.m MKStatusController.m MKAppListController.m MKAppDetailController.m MKManualConfigController.m MKTemplateListController.m MKAppData.m ../src/MKConfig.m
 MorphKitPrefs_FRAMEWORKS = UIKit Foundation
 MorphKitPrefs_PRIVATE_FRAMEWORKS = Preferences
 MorphKitPrefs_INSTALL_PATH = /Library/PreferenceBundles

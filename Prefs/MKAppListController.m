@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Copyright (c) 2026 sian (MorphKit-iOS)
 
-#import <UIKit/UIKit.h>
+#import "MKAppListController.h"
+#import "MKAppearance.h"
 #import "MKConfig.h"
 
 @interface MKAppDetailController : UITableViewController
@@ -16,12 +17,13 @@
 @implementation MKAppItem
 @end
 
-@interface MKAppListController : UITableViewController <UISearchResultsUpdating>
+@interface MKAppListController () <UISearchResultsUpdating>
 @property (nonatomic, strong) NSArray<MKAppItem *> *allApps;
 @property (nonatomic, strong) NSArray<MKAppItem *> *filteredApps;
 @property (nonatomic, strong) UISearchController *searchController;
 @property (nonatomic, copy) NSDictionary *preferences;
 @property (nonatomic, copy) NSDictionary *templatesByKey;
+@property (nonatomic, strong) UISegmentedControl *statusFilter;
 @end
 
 @implementation MKAppListController
@@ -34,6 +36,23 @@
     [super viewDidLoad];
     self.title = @"应用独立配置";
     self.tableView.tableFooterView = [UIView new];
+    MKApplyTableAppearance(self.tableView);
+
+    self.statusFilter = [[UISegmentedControl alloc] initWithItems:@[@"全部", @"已启用", @"未启用"]];
+    self.statusFilter.selectedSegmentIndex = 0;
+    self.statusFilter.selectedSegmentTintColor = MKColor(0xd8e6fa, 0x1d3c68);
+    self.statusFilter.accessibilityLabel = @"按应用启用状态筛选";
+    [self.statusFilter addTarget:self action:@selector(filterChanged) forControlEvents:UIControlEventValueChanged];
+    UIView *filterHeader = [[UIView alloc] initWithFrame:CGRectMake(0, 0, 0, 58)];
+    self.statusFilter.translatesAutoresizingMaskIntoConstraints = NO;
+    [filterHeader addSubview:self.statusFilter];
+    [NSLayoutConstraint activateConstraints:@[
+        [self.statusFilter.leadingAnchor constraintEqualToAnchor:filterHeader.layoutMarginsGuide.leadingAnchor],
+        [self.statusFilter.trailingAnchor constraintEqualToAnchor:filterHeader.layoutMarginsGuide.trailingAnchor],
+        [self.statusFilter.centerYAnchor constraintEqualToAnchor:filterHeader.centerYAnchor],
+        [self.statusFilter.heightAnchor constraintGreaterThanOrEqualToConstant:44],
+    ]];
+    self.tableView.tableHeaderView = filterHeader;
 
     self.searchController = [[UISearchController alloc] initWithSearchResultsController:nil];
     self.searchController.searchResultsUpdater = self;
@@ -98,24 +117,23 @@
 
 - (void)updateSearchResultsForSearchController:(UISearchController *)searchController {
     NSString *q = [searchController.searchBar.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
-    if (q.length == 0) {
-        self.filteredApps = self.allApps;
-    } else {
-        NSMutableArray<MKAppItem *> *matched = [NSMutableArray array];
-        for (MKAppItem *item in self.allApps) {
-            if ([item.displayName rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound ||
-                [item.bundleID rangeOfString:q options:NSCaseInsensitiveSearch].location != NSNotFound) {
-                [matched addObject:item];
-            }
-        }
-        self.filteredApps = matched;
+    NSInteger status = self.statusFilter.selectedSegmentIndex;
+    NSDictionary *apps = self.preferences[@"apps"];
+    NSMutableArray<MKAppItem *> *matched = [NSMutableArray array];
+    for (MKAppItem *item in self.allApps) {
+        BOOL enabled = [apps[item.bundleID][@"enabled"] boolValue];
+        if ((status == 1 && !enabled) || (status == 2 && enabled)) continue;
+        if (q.length && ![item.displayName localizedCaseInsensitiveContainsString:q] &&
+            ![item.bundleID localizedCaseInsensitiveContainsString:q]) continue;
+        [matched addObject:item];
     }
+    self.filteredApps = matched;
     if (self.filteredApps.count == 0) {
         UILabel *empty = [UILabel new];
-        empty.text = q.length > 0 ? @"没有找到匹配的应用" : @"没有可配置的已安装应用";
+        empty.text = q.length > 0 || status > 0 ? @"没有找到匹配的应用" : @"没有可配置的已安装应用";
         empty.font = [UIFont preferredFontForTextStyle:UIFontTextStyleBody];
         empty.adjustsFontForContentSizeCategory = YES;
-        empty.textColor = [UIColor secondaryLabelColor];
+        empty.textColor = MKSecondaryTextColor();
         empty.textAlignment = NSTextAlignmentCenter;
         empty.numberOfLines = 0;
         self.tableView.backgroundView = empty;
@@ -123,6 +141,10 @@
         self.tableView.backgroundView = nil;
     }
     [self.tableView reloadData];
+}
+
+- (void)filterChanged {
+    [self updateSearchResultsForSearchController:self.searchController];
 }
 
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
@@ -139,6 +161,8 @@
         cell.detailTextLabel.adjustsFontForContentSizeCategory = YES;
         cell.detailTextLabel.numberOfLines = 0;
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        cell.backgroundColor = MKCardColor();
+        cell.imageView.image = [UIImage systemImageNamed:@"app.fill"];
     }
 
     MKAppItem *item = self.filteredApps[indexPath.row];
@@ -154,13 +178,15 @@
     } else {
         cell.detailTextLabel.text = item.bundleID;
     }
-    cell.detailTextLabel.textColor = [UIColor secondaryLabelColor];
+    cell.imageView.tintColor = enabled ? MKColor(0x286b59, 0x7ed5bc) : MKAccentColor();
+    cell.detailTextLabel.textColor = MKSecondaryTextColor();
     return cell;
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
     MKAppItem *item = self.filteredApps[indexPath.row];
+    self.searchController.active = NO;
     MKAppDetailController *detail = [[MKAppDetailController alloc] initWithBundleID:item.bundleID appName:item.displayName];
     [self.navigationController pushViewController:detail animated:YES];
 }

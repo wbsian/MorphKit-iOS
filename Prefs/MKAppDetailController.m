@@ -2,8 +2,10 @@
 // Copyright (c) 2026 sian (MorphKit-iOS)
 
 #import <UIKit/UIKit.h>
+#import "MKAppearance.h"
 #import "MKAppData.h"
 #import "MKConfig.h"
+#import "MKManualConfigController.h"
 #import "MKTemplateListController.h"
 
 @interface MKAppDetailController : UITableViewController
@@ -27,8 +29,14 @@
 
 - (void)viewDidLoad {
     [super viewDidLoad];
+    MKApplyTableAppearance(self.tableView);
     self.title = self.appName.length > 0 ? self.appName : self.bundleID;
+}
+
+- (void)viewWillAppear:(BOOL)animated {
+    [super viewWillAppear:animated];
     self.appCfg = [MKConfig appConfigForBundleID:self.bundleID];
+    [self.tableView reloadData];
 }
 
 - (void)saveNow {
@@ -53,8 +61,8 @@
 - (NSString *)tableView:(UITableView *)tableView titleForHeaderInSection:(NSInteger)section {
     switch (section) {
         case 0: return self.bundleID;
-        case 1: return @"基础模板";
-        case 2: return @"独立字段覆写（留空使用模板值）";
+        case 1: return @"应用配置";
+        case 2: return @"地区与运营商";
         case 3: return @"隐私标识 (IDFV / IDFA)";
         case 4: return @"快捷操作";
         case 5: return @"应用本地数据";
@@ -65,8 +73,8 @@
 - (NSInteger)tableView:(UITableView *)tableView numberOfRowsInSection:(NSInteger)section {
     switch (section) {
         case 0: return 1;
-        case 1: return 1;
-        case 2: return self.overrideFields.count;
+        case 1: return 2;
+        case 2: return self.regionalFields.count;
         case 3: return 4;
         case 4: return 2;
         case 5: return 1;
@@ -78,15 +86,8 @@
     return section == 5 ? @"保留 App 安装，清除独立容器中的本地数据。" : nil;
 }
 
-- (NSArray<NSDictionary<NSString *, NSString *> *> *)overrideFields {
+- (NSArray<NSDictionary<NSString *, NSString *> *> *)regionalFields {
     return @[
-        @{@"key": @"machine", @"label": @"机型标识", @"placeholder": @"如 iPhone17,2"},
-        @{@"key": @"systemVersion", @"label": @"系统版本", @"placeholder": @"如 18.2"},
-        @{@"key": @"buildVersion", @"label": @"构建号", @"placeholder": @"如 22C152"},
-        @{@"key": @"deviceName", @"label": @"设备名称", @"placeholder": @"如 iPhone 16 Pro Max"},
-        @{@"key": @"memSizeGB", @"label": @"物理内存 (GB)", @"placeholder": @"如 8 或 12"},
-        @{@"key": @"cpuCores", @"label": @"CPU 核心数", @"placeholder": @"如 6 或 10"},
-        @{@"key": @"screenScale", @"label": @"屏幕缩放比", @"placeholder": @"如 2 或 3"},
         @{@"key": @"carrierKey", @"label": @"运营商预设", @"placeholder": @""},
         @{@"key": @"localeID", @"label": @"地区", @"placeholder": @"如 zh_CN"},
         @{@"key": @"timeZoneID", @"label": @"时区", @"placeholder": @"如 Asia/Shanghai"}
@@ -106,6 +107,7 @@
 
 - (UITableViewCell *)tableView:(UITableView *)tableView cellForRowAtIndexPath:(NSIndexPath *)indexPath {
     UITableViewCell *cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleValue1 reuseIdentifier:nil];
+    cell.backgroundColor = MKCardColor();
 
     if (indexPath.section == 0) {
         cell.textLabel.text = @"为该应用启用伪装";
@@ -118,28 +120,28 @@
     }
 
     if (indexPath.section == 1) {
+        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (indexPath.row == 0) {
+            cell.textLabel.text = @"手动配置";
+            return cell;
+        }
         NSDictionary *prefs = [MKConfig loadRawPreferences];
         NSDictionary *templates = [MKConfig templatesByKeyForPreferences:prefs];
         NSDictionary *tpl = [MKConfig templateForAppConfig:self.appCfg preferences:prefs templatesByKey:templates];
         cell.textLabel.text = @"绑定机型模板";
         cell.detailTextLabel.text = tpl[@"title"];
-        cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
     }
 
     if (indexPath.section == 2) {
-        NSDictionary *meta = [self overrideFields][indexPath.row];
+        NSDictionary *meta = [self regionalFields][indexPath.row];
         NSString *key = meta[@"key"];
         cell.textLabel.text = meta[@"label"];
-        if ([key isEqualToString:@"localeID"] || [key isEqualToString:@"timeZoneID"]) {
+        if ([key isEqualToString:@"carrierKey"]) {
+            cell.detailTextLabel.text = [self carrierTitleForKey:self.appCfg[key]];
+        } else {
             NSString *value = self.appCfg[key];
             cell.detailTextLabel.text = value ? (value.length > 0 ? value : @"跟随系统") : @"继承模板";
-        } else if ([key isEqualToString:@"carrierKey"]) {
-            cell.detailTextLabel.text = [self carrierTitleForKey:self.appCfg[@"carrierKey"]];
-        } else {
-            id val = self.appCfg[key];
-            NSString *str = val ? [NSString stringWithFormat:@"%@", val] : @"";
-            cell.detailTextLabel.text = str.length > 0 ? str : @"跟随模板";
         }
         cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         return cell;
@@ -219,6 +221,11 @@
     [tableView deselectRowAtIndexPath:indexPath animated:YES];
 
     if (indexPath.section == 1) {
+        if (indexPath.row == 0) {
+            MKManualConfigController *editor = [[MKManualConfigController alloc] initWithBundleID:self.bundleID configuration:self.appCfg];
+            [self.navigationController pushViewController:editor animated:YES];
+            return;
+        }
         NSDictionary *prefs = [MKConfig loadRawPreferences];
         NSDictionary *templates = [MKConfig templatesByKeyForPreferences:prefs];
         NSDictionary *current = [MKConfig templateForAppConfig:self.appCfg preferences:prefs templatesByKey:templates];
@@ -239,7 +246,7 @@
     }
 
     if (indexPath.section == 2) {
-        NSDictionary *meta = [self overrideFields][indexPath.row];
+        NSDictionary *meta = [self regionalFields][indexPath.row];
         NSString *key = meta[@"key"];
 
         if ([key isEqualToString:@"carrierKey"]) {
@@ -263,45 +270,26 @@
         }
 
         BOOL isTimeZone = [key isEqualToString:@"timeZoneID"];
-        BOOL canFollowSystem = isTimeZone || [key isEqualToString:@"localeID"];
-        BOOL isInteger = [key isEqualToString:@"memSizeGB"] || [key isEqualToString:@"cpuCores"];
-        BOOL isScale = [key isEqualToString:@"screenScale"];
         UIAlertController *alert = [UIAlertController alertControllerWithTitle:meta[@"label"]
-                                                                       message:canFollowSystem ? @"留空保存为跟随系统。" : @"留空表示继承模板值。"
+                                                                       message:@"留空保存为跟随系统。"
                                                                 preferredStyle:UIAlertControllerStyleAlert];
         [alert addTextFieldWithConfigurationHandler:^(UITextField *tf) {
             tf.placeholder = meta[@"placeholder"];
-            id val = self.appCfg[key];
-            tf.text = val ? [NSString stringWithFormat:@"%@", val] : @"";
-            if (isInteger) tf.keyboardType = UIKeyboardTypeNumberPad;
-            if (isScale) tf.keyboardType = UIKeyboardTypeNumbersAndPunctuation;
+            tf.text = self.appCfg[key];
         }];
         [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-        if (canFollowSystem) {
-            [alert addAction:[UIAlertAction actionWithTitle:@"继承模板" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-                [self.appCfg removeObjectForKey:key];
-                [self saveNow];
-            }]];
-        }
+        [alert addAction:[UIAlertAction actionWithTitle:@"继承模板" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
+            [self.appCfg removeObjectForKey:key];
+            [self saveNow];
+        }]];
         __weak UIAlertController *weakAlert = alert;
         [alert addAction:[UIAlertAction actionWithTitle:@"保存" style:UIAlertActionStyleDefault handler:^(UIAlertAction * _Nonnull action) {
             NSString *val = [weakAlert.textFields.firstObject.text stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]] ?: @"";
-            if (val.length == 0 && !canFollowSystem) {
-                [self.appCfg removeObjectForKey:key];
-            } else if (isInteger || isScale) {
-                NSNumber *number = [MKConfig validatedOverrideNumberForKey:key value:val];
-                if (!number || number.doubleValue <= 0) {
-                    [self showMessageTitle:@"数值无效" message:isInteger ? @"请输入有效的正整数，或留空继承模板。" : @"请输入大于零的有限数值，或留空继承模板。"];
-                    return;
-                }
-                self.appCfg[key] = number;
-            } else {
-                if (isTimeZone && val.length > 0 && ![NSTimeZone timeZoneWithName:val]) {
-                    [self showMessageTitle:@"时区无效" message:@"请输入有效的时区标识，例如 Asia/Shanghai。"];
-                    return;
-                }
-                self.appCfg[key] = val;
+            if (isTimeZone && val.length > 0 && ![NSTimeZone timeZoneWithName:val]) {
+                [self showMessageTitle:@"时区无效" message:@"请输入有效的时区标识，例如 Asia/Shanghai。"];
+                return;
             }
+            self.appCfg[key] = val;
             [self saveNow];
         }]];
         [self presentViewController:alert animated:YES completion:nil];

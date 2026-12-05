@@ -12,6 +12,8 @@ typedef BOOL (^MKTemplateSelectionHandler)(NSString *key, NSError **error);
                         excludedKey:(nullable NSString *)excludedKey
                               title:(NSString *)title
                            onSelect:(MKTemplateSelectionHandler)onSelect;
+- (instancetype)initForChoosingBaseWithSelectedKey:(nullable NSString *)selectedKey
+                                          onSelect:(MKTemplateSelectionHandler)onSelect;
 @end
 
 NS_ASSUME_NONNULL_END
