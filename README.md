@@ -8,6 +8,8 @@
 [![Build](https://img.shields.io/github/actions/workflow/status/wbsian/MorphKit-iOS/build.yml?branch=main&logo=githubactions&label=Build)](https://github.com/wbsian/MorphKit-iOS/actions/workflows/build.yml)
 [![License](https://img.shields.io/github/license/wbsian/MorphKit-iOS?color=green)](LICENSE)
 
+> 同系列 Android 版本：[**MorphKit**](https://github.com/wbsian/MorphKit)（基于 Zygisk / Rust / COW 引擎与 Material 3 WebUI）
+
 ## 特性
 
 - **单应用精准隔离**：按 `Bundle ID` 独立绑定机型模板或覆写字段；未启用的应用在构造函数阶段直接退出，实现**零 Hook 驻留**
