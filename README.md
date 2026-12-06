@@ -18,7 +18,7 @@
 
 ## 安装与使用
 
-1. 在本仓库 **Actions** 页面下载最新的 `MorphKit-iOS-rootless` 压缩包，解压得到 `com.sian.morphkit_*_iphoneos-arm64.deb`。
+1. 在 [Packages](https://github.com/users/wbsian/packages?repo_name=MorphKit-iOS) 页面下载最新的 `com.sian.morphkit_*_iphoneos-arm64.deb` 安装包。
 2. 在手机 **Sileo / Zebra** 中安装该 `.deb`（需已安装 `PreferenceLoader`）并注销（Respring）。
 3. 打开 iOS **设置 → MorphKit → 应用**，选择目标应用（新装/卸载应用可下拉刷新列表）。进入「手动配置」可直接编辑机型、系统版本等参数，也可以绑定机型模板。
 4. 划掉并重新打开目标 App 即可生效（如目标 App 带越狱检测，建议在 Choicy 中对该 App 仅放行 `MorphKit`）。
