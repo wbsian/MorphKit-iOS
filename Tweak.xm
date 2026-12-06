@@ -120,6 +120,7 @@ static BOOL gHasFakeOSVersion = NO;
 static NSUUID *gFakeIDFV = nil;
 static NSUUID *gFakeIDFA = nil;
 static NSLocale *gFakeLocale = nil;
+static CFLocaleRef gFakeCFLocale = NULL;
 static NSArray<NSString *> *gFakePreferredLanguages = nil;
 static NSTimeZone *gFakeTimeZone = nil;
 
@@ -130,8 +131,8 @@ static BOOL MKParseOSVersion(NSString *versionString, NSOperatingSystemVersion *
     NSOperatingSystemVersion ver = {0, 0, 0};
     ver.majorVersion = [parts[0] integerValue];
     if (ver.majorVersion <= 0) return NO;
-    if (parts.count > 1) ver.minorVersion = [parts[1] integerValue];
-    if (parts.count > 2) ver.patchVersion = [parts[2] integerValue];
+    if (parts.count > 1) ver.minorVersion = MAX(0, [parts[1] integerValue]);
+    if (parts.count > 2) ver.patchVersion = MAX(0, [parts[2] integerValue]);
     *outVer = ver;
     return YES;
 }
@@ -249,6 +250,10 @@ static void MKCopyNSStringToBuf(NSString *str, char *dst, size_t dstSize) {
 }
 
 + (NSTimeZone *)systemTimeZone {
+    return gFakeTimeZone ?: %orig;
+}
+
++ (NSTimeZone *)defaultTimeZone {
     return gFakeTimeZone ?: %orig;
 }
 
@@ -462,8 +467,8 @@ static CFTypeRef hooked_MGCopyAnswer_internal(CFStringRef property, int *outErro
 
 static CFLocaleRef (*orig_CFLocaleCopyCurrent)(void);
 static CFLocaleRef hooked_CFLocaleCopyCurrent(void) {
-    if (gFakeLocale != nil) {
-        return (CFLocaleRef)CFBridgingRetain(gFakeLocale);
+    if (gFakeCFLocale != NULL) {
+        return (CFLocaleRef)CFRetain(gFakeCFLocale);
     }
     return orig_CFLocaleCopyCurrent ? orig_CFLocaleCopyCurrent() : NULL;
 }
@@ -517,6 +522,9 @@ static CFLocaleRef hooked_CFLocaleCopyCurrent(void) {
 
         if (profile.localeID.length > 0) {
             gFakeLocale = [NSLocale localeWithLocaleIdentifier:profile.localeID];
+            if (gFakeLocale != nil) {
+                gFakeCFLocale = (CFLocaleRef)CFBridgingRetain(gFakeLocale);
+            }
             NSString *langTag = [profile.localeID stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
             NSString *lowerTag = langTag.lowercaseString;
             if ([lowerTag isEqualToString:@"zh-cn"]) {
@@ -530,6 +538,15 @@ static CFLocaleRef hooked_CFLocaleCopyCurrent(void) {
         }
         if (profile.timeZoneID.length > 0) {
             gFakeTimeZone = [NSTimeZone timeZoneWithName:profile.timeZoneID];
+        }
+
+        // Ensure optional frameworks are loaded before %init when their hooks are needed
+        if (gFakeIDFA != nil) {
+            dlopen("/System/Library/Frameworks/AdSupport.framework/AdSupport", RTLD_LAZY);
+        }
+        if (profile.carrierName.length > 0 || profile.carrierMCC.length > 0 ||
+            profile.carrierMNC.length > 0 || profile.carrierISO.length > 0) {
+            dlopen("/System/Library/Frameworks/CoreTelephony.framework/CoreTelephony", RTLD_LAZY);
         }
 
         gProfile = profile;
@@ -546,7 +563,7 @@ static CFLocaleRef hooked_CFLocaleCopyCurrent(void) {
             MSHookFunction((void *)sysctlbyname, (void *)hooked_sysctlbyname, (void **)&orig_sysctlbyname);
         }
 
-        if (gFakeLocale != nil && MKIsSafeForInlineHook((void *)CFLocaleCopyCurrent)) {
+        if (gFakeCFLocale != NULL && MKIsSafeForInlineHook((void *)CFLocaleCopyCurrent)) {
             MSHookFunction((void *)CFLocaleCopyCurrent, (void *)hooked_CFLocaleCopyCurrent, (void **)&orig_CFLocaleCopyCurrent);
         }
 

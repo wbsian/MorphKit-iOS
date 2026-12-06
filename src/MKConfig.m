@@ -211,6 +211,11 @@ static NSString *MKUniqueTemplateKey(NSString *key, NSDictionary *templates, NSD
         ? defaultTemplate : MKDefaultTemplateKey;
     normalized[@"apps"] = apps;
     normalized[@"templates"] = templates;
+    for (id extraKey in [normalized allKeys]) {
+        if (normalized[extraKey] == [NSNull null]) {
+            [normalized removeObjectForKey:extraKey];
+        }
+    }
     return normalized;
 }
 

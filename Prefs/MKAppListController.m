@@ -62,7 +62,16 @@
     self.navigationItem.hidesSearchBarWhenScrolling = NO;
     self.definesPresentationContext = YES;
 
+    self.refreshControl = [UIRefreshControl new];
+    [self.refreshControl addTarget:self action:@selector(refreshApps) forControlEvents:UIControlEventValueChanged];
+
     [self loadInstalledUserApps];
+}
+
+- (void)refreshApps {
+    [self loadInstalledUserApps];
+    [self sortAndReload];
+    [self.refreshControl endRefreshing];
 }
 
 - (void)viewWillAppear:(BOOL)animated {
