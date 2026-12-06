@@ -1,0 +1,38 @@
+name: Release MorphKit-iOS (Rootless)
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: macos-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v5
+
+      - name: Install Theos & patched iOS SDK
+        run: |
+          brew install ldid xz
+          export THEOS="$HOME/theos"
+          git clone --recursive https://github.com/theos/theos.git "$THEOS"
+          curl -fsSL https://github.com/theos/sdks/archive/refs/heads/master.tar.gz | tar -xz -C /tmp
+          cp -R /tmp/sdks-master/*.sdk "$THEOS/sdks/"
+
+      - name: Build Rootless .deb package
+        run: |
+          export THEOS="$HOME/theos"
+          SDK_VER=$(ls "$THEOS/sdks" | grep -oE 'iPhoneOS[0-9]+\.[0-9]+' | sed 's/iPhoneOS//' | sort -V | tail -n 1)
+          echo "Using patched SDK: iPhoneOS${SDK_VER}.sdk"
+          make package FINALPACKAGE=1 THEOS_PACKAGE_SCHEME=rootless TARGET="iphone:clang:${SDK_VER}:15.0"
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: packages/*.deb
+          generate_release_notes: true
