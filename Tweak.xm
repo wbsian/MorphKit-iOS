@@ -9,8 +9,97 @@
 #import <dlfcn.h>
 #import <string.h>
 #import <errno.h>
+#import <stdint.h>
 #import <substrate.h>
 #import "MKConfig.h"
+
+#if defined(__arm64__) || defined(__aarch64__)
+#if __has_feature(ptrauth_calls)
+#import <ptrauth.h>
+#endif
+
+static inline void *MKStripPtr(void *ptr) {
+#if __has_feature(ptrauth_calls)
+    return ptrauth_strip(ptr, ptrauth_key_function_pointer);
+#else
+    return ptr;
+#endif
+}
+
+static inline void *MKSignFuncPtr(void *ptr) {
+#if __has_feature(ptrauth_calls)
+    return ptrauth_sign_unauthenticated(ptr, ptrauth_key_function_pointer, 0);
+#else
+    return ptr;
+#endif
+}
+
+static inline BOOL MKIsArm64UncondBranch(uint32_t insn) {
+    return (insn & 0xFC000000U) == 0x14000000U;
+}
+
+static inline BOOL MKIsArm64RegBranchOrRet(uint32_t insn) {
+    return (insn & 0xFE1F0000U) == 0xD61F0000U ||
+           (insn & 0xFE1F0000U) == 0xD71F0000U ||
+           (insn & 0xFE1F0000U) == 0xD65F0000U;
+}
+
+static inline BOOL MKIsArm64Brk(uint32_t insn) {
+    return (insn & 0xFFE0001FU) == 0xD4200000U;
+}
+
+static inline BOOL MKIsArm64ZeroX1OrW1(uint32_t insn) {
+    return insn == 0xAA1F03E1U || insn == 0xD2800001U ||
+           insn == 0x2A1F03E1U || insn == 0x52800001U;
+}
+
+static inline void *MKDecodeArm64BranchTarget(const uint32_t *branchInsnPtr) {
+    uint32_t insn = *branchInsnPtr;
+    int32_t imm26 = (int32_t)(insn & 0x03FFFFFFU);
+    if (imm26 & 0x02000000) {
+        imm26 |= (int32_t)0xFC000000U;
+    }
+    uintptr_t target = (uintptr_t)branchInsnPtr + (intptr_t)((int64_t)imm26 << 2);
+    return (void *)target;
+}
+
+// ElleKit falls back to a `brk #1` Mach exception hook when a function is shorter
+// than 16 bytes (such as MGCopyAnswer's 8-byte stub). Apps with KSCrash / custom
+// Mach exception handlers intercept EXC_BREAKPOINT and terminate on `brk #1`.
+static BOOL MKIsSafeForInlineHook(void *func) {
+    if (!func) return NO;
+    const uint32_t *insns = (const uint32_t *)MKStripPtr(func);
+    for (int i = 0; i < 4; i++) {
+        uint32_t insn = insns[i];
+        if (MKIsArm64Brk(insn)) return NO;
+        if (i < 3 && (MKIsArm64UncondBranch(insn) || MKIsArm64RegBranchOrRet(insn))) {
+            return NO;
+        }
+    }
+    return YES;
+}
+
+static void *MKResolveMGCopyAnswerInternal(void *mgCopyAnswerSym) {
+    if (!mgCopyAnswerSym) return NULL;
+    const uint32_t *insns = (const uint32_t *)MKStripPtr(mgCopyAnswerSym);
+    int idx = 0;
+    if (insns[idx] == 0xD503237FU || (insns[idx] & 0xFFFFFF3FU) == 0xD503241FU) {
+        idx++;
+    }
+    if (MKIsArm64ZeroX1OrW1(insns[idx]) && MKIsArm64UncondBranch(insns[idx + 1])) {
+        void *target = MKDecodeArm64BranchTarget(&insns[idx + 1]);
+        return MKSignFuncPtr(target);
+    }
+    return NULL;
+}
+#else
+static BOOL MKIsSafeForInlineHook(void *func) {
+    return func != NULL;
+}
+static void *MKResolveMGCopyAnswerInternal(void *mgCopyAnswerSym) {
+    return NULL;
+}
+#endif
 
 typedef struct {
     char machine[128];
@@ -327,9 +416,7 @@ static int hooked_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, vo
     return orig_sysctlbyname ? orig_sysctlbyname(name, oldp, oldlenp, newp, newlen) : -1;
 }
 
-typedef CFTypeRef (*MGCopyAnswer_t)(CFStringRef property);
-static MGCopyAnswer_t orig_MGCopyAnswer = NULL;
-static CFTypeRef hooked_MGCopyAnswer(CFStringRef property) {
+static CFTypeRef MKSpoofMGProperty(CFStringRef property) {
     if (property != NULL && gCProfileReady) {
         const char *replacement = NULL;
         if (CFEqual(property, CFSTR("ProductType")) && gCProfile.machine[0] != '\0') {
@@ -352,7 +439,26 @@ static CFTypeRef hooked_MGCopyAnswer(CFStringRef property) {
             return CFStringCreateWithCString(kCFAllocatorDefault, replacement, kCFStringEncodingUTF8);
         }
     }
+    return NULL;
+}
+
+typedef CFTypeRef (*MGCopyAnswer_t)(CFStringRef property);
+static MGCopyAnswer_t orig_MGCopyAnswer = NULL;
+static CFTypeRef hooked_MGCopyAnswer(CFStringRef property) {
+    CFTypeRef spoofed = MKSpoofMGProperty(property);
+    if (spoofed != NULL) return spoofed;
     return orig_MGCopyAnswer ? orig_MGCopyAnswer(property) : NULL;
+}
+
+typedef CFTypeRef (*MGCopyAnswer_internal_t)(CFStringRef property, int *outError);
+static MGCopyAnswer_internal_t orig_MGCopyAnswer_internal = NULL;
+static CFTypeRef hooked_MGCopyAnswer_internal(CFStringRef property, int *outError) {
+    CFTypeRef spoofed = MKSpoofMGProperty(property);
+    if (spoofed != NULL) {
+        if (outError != NULL) *outError = 0;
+        return spoofed;
+    }
+    return orig_MGCopyAnswer_internal ? orig_MGCopyAnswer_internal(property, outError) : NULL;
 }
 
 static CFLocaleRef (*orig_CFLocaleCopyCurrent)(void);
@@ -431,18 +537,29 @@ static CFLocaleRef hooked_CFLocaleCopyCurrent(void) {
         gCProfileReady = YES;
         %init(MKObjCHooks);
 
-        MSHookFunction((void *)uname, (void *)hooked_uname, (void **)&orig_uname);
-        MSHookFunction((void *)sysctl, (void *)hooked_sysctl, (void **)&orig_sysctl);
-        MSHookFunction((void *)sysctlbyname, (void *)hooked_sysctlbyname, (void **)&orig_sysctlbyname);
+        if (MKIsSafeForInlineHook((void *)uname)) {
+            MSHookFunction((void *)uname, (void *)hooked_uname, (void **)&orig_uname);
+        }
+        if (MKIsSafeForInlineHook((void *)sysctl)) {
+            MSHookFunction((void *)sysctl, (void *)hooked_sysctl, (void **)&orig_sysctl);
+        }
+        if (MKIsSafeForInlineHook((void *)sysctlbyname)) {
+            MSHookFunction((void *)sysctlbyname, (void *)hooked_sysctlbyname, (void **)&orig_sysctlbyname);
+        }
 
-        if (gFakeLocale != nil) {
+        if (gFakeLocale != nil && MKIsSafeForInlineHook((void *)CFLocaleCopyCurrent)) {
             MSHookFunction((void *)CFLocaleCopyCurrent, (void *)hooked_CFLocaleCopyCurrent, (void **)&orig_CFLocaleCopyCurrent);
         }
 
         void *mgHandle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
         void *mgSym = mgHandle ? dlsym(mgHandle, "MGCopyAnswer") : dlsym(RTLD_DEFAULT, "MGCopyAnswer");
         if (mgSym) {
-            MSHookFunction(mgSym, (void *)hooked_MGCopyAnswer, (void **)&orig_MGCopyAnswer);
+            void *mgInternalSym = MKResolveMGCopyAnswerInternal(mgSym);
+            if (mgInternalSym && MKIsSafeForInlineHook(mgInternalSym)) {
+                MSHookFunction(mgInternalSym, (void *)hooked_MGCopyAnswer_internal, (void **)&orig_MGCopyAnswer_internal);
+            } else if (MKIsSafeForInlineHook(mgSym)) {
+                MSHookFunction(mgSym, (void *)hooked_MGCopyAnswer, (void **)&orig_MGCopyAnswer);
+            }
         }
     }
 }
