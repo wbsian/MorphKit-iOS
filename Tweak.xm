@@ -39,9 +39,8 @@ static inline BOOL MKIsArm64UncondBranch(uint32_t insn) {
 }
 
 static inline BOOL MKIsArm64RegBranchOrRet(uint32_t insn) {
-    return (insn & 0xFE1F0000U) == 0xD61F0000U ||
-           (insn & 0xFE1F0000U) == 0xD71F0000U ||
-           (insn & 0xFE1F0000U) == 0xD65F0000U;
+    uint32_t hi = insn & 0xFFFF0000U;
+    return hi == 0xD61F0000U || hi == 0xD71F0000U || hi == 0xD65F0000U;
 }
 
 static inline BOOL MKIsArm64Brk(uint32_t insn) {
