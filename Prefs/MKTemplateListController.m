@@ -256,16 +256,20 @@
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"选择替换模板" style:UIAlertActionStyleDefault handler:^(UIAlertAction *action) {
-        self.searchController.active = NO;
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.searchController.active = NO;
         MKTemplateListController *picker = [[MKTemplateListController alloc] initWithSelectedKey:nil excludedKey:key
                                                                                           title:@"替换并删除模板"
                                                                                        onSelect:^BOOL(NSString *replacement, NSError **error) {
+            __strong typeof(weakSelf) innerSelf = weakSelf;
             if (![MKConfig deleteCustomTemplateForKey:key replacement:replacement error:error]) return NO;
-            [self reloadTemplates];
+            [innerSelf reloadTemplates];
             return YES;
         }];
-        [self.navigationController pushViewController:picker animated:YES];
+        [strongSelf.navigationController pushViewController:picker animated:YES];
     }]];
     [self presentViewController:alert animated:YES completion:nil];
 }

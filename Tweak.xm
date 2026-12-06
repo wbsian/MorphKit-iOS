@@ -3,6 +3,7 @@
 
 #import <UIKit/UIKit.h>
 #import <Foundation/Foundation.h>
+#import <CoreFoundation/CoreFoundation.h>
 #import <sys/utsname.h>
 #import <sys/sysctl.h>
 #import <dlfcn.h>
@@ -11,10 +12,56 @@
 #import <substrate.h>
 #import "MKConfig.h"
 
+typedef struct {
+    char machine[128];
+    char hwModel[128];
+    char buildVersion[64];
+    char systemVersion[64];
+    char productName[32];
+    char deviceName[128];
+    uint64_t memBytes;
+    int32_t cpuCores;
+    BOOL spoofRuntimeOSVersion;
+} MKCProfile;
+
 static MKDeviceProfile *gProfile = nil;
+static MKCProfile gCProfile;
+static BOOL gCProfileReady = NO;
+static NSOperatingSystemVersion gFakeOSVersion = {0, 0, 0};
+static BOOL gHasFakeOSVersion = NO;
+static NSUUID *gFakeIDFV = nil;
+static NSUUID *gFakeIDFA = nil;
 static NSLocale *gFakeLocale = nil;
 static NSArray<NSString *> *gFakePreferredLanguages = nil;
 static NSTimeZone *gFakeTimeZone = nil;
+
+static BOOL MKParseOSVersion(NSString *versionString, NSOperatingSystemVersion *outVer) {
+    if (versionString.length == 0 || !outVer) return NO;
+    NSArray<NSString *> *parts = [versionString componentsSeparatedByString:@"."];
+    if (parts.count == 0) return NO;
+    NSOperatingSystemVersion ver = {0, 0, 0};
+    ver.majorVersion = [parts[0] integerValue];
+    if (ver.majorVersion <= 0) return NO;
+    if (parts.count > 1) ver.minorVersion = [parts[1] integerValue];
+    if (parts.count > 2) ver.patchVersion = [parts[2] integerValue];
+    *outVer = ver;
+    return YES;
+}
+
+static NSComparisonResult MKCompareOSVersion(NSOperatingSystemVersion a, NSOperatingSystemVersion b) {
+    if (a.majorVersion != b.majorVersion) return a.majorVersion < b.majorVersion ? NSOrderedAscending : NSOrderedDescending;
+    if (a.minorVersion != b.minorVersion) return a.minorVersion < b.minorVersion ? NSOrderedAscending : NSOrderedDescending;
+    if (a.patchVersion != b.patchVersion) return a.patchVersion < b.patchVersion ? NSOrderedAscending : NSOrderedDescending;
+    return NSOrderedSame;
+}
+
+static void MKCopyNSStringToBuf(NSString *str, char *dst, size_t dstSize) {
+    if (!dst || dstSize == 0) return;
+    dst[0] = '\0';
+    if (str.length == 0) return;
+    const char *utf8 = str.UTF8String;
+    if (utf8) strlcpy(dst, utf8, dstSize);
+}
 
 // ---------------- Objective-C Hooks ----------------
 
@@ -39,11 +86,7 @@ static NSTimeZone *gFakeTimeZone = nil;
 }
 
 - (NSUUID *)identifierForVendor {
-    if (gProfile.spoofIDFV && gProfile.customIDFV.length > 0) {
-        NSUUID *fakeUUID = [[NSUUID alloc] initWithUUIDString:gProfile.customIDFV];
-        if (fakeUUID) return fakeUUID;
-    }
-    return %orig;
+    return gFakeIDFV ?: %orig;
 }
 
 %end
@@ -59,30 +102,26 @@ static NSTimeZone *gFakeTimeZone = nil;
 }
 
 - (NSOperatingSystemVersion)operatingSystemVersion {
-    if (gProfile.systemVersion.length > 0) {
-        NSArray<NSString *> *parts = [gProfile.systemVersion componentsSeparatedByString:@"."];
-        NSOperatingSystemVersion ver = {0, 0, 0};
-        if (parts.count > 0) ver.majorVersion = [parts[0] integerValue];
-        if (parts.count > 1) ver.minorVersion = [parts[1] integerValue];
-        if (parts.count > 2) ver.patchVersion = [parts[2] integerValue];
-        return ver;
+    // Never elevate above the host OS version so @available / #available checks do not invoke missing APIs.
+    if (gHasFakeOSVersion && gCProfile.spoofRuntimeOSVersion) {
+        return gFakeOSVersion;
     }
     return %orig;
 }
 
 - (unsigned long long)physicalMemory {
-    if (gProfile.memSizeGB > 0) {
-        return (unsigned long long)gProfile.memSizeGB * 1024ULL * 1024ULL * 1024ULL;
+    if (gCProfile.memBytes > 0) {
+        return (unsigned long long)gCProfile.memBytes;
     }
     return %orig;
 }
 
 - (NSUInteger)processorCount {
-    return gProfile.cpuCores > 0 ? gProfile.cpuCores : %orig;
+    return gCProfile.cpuCores > 0 ? (NSUInteger)gCProfile.cpuCores : %orig;
 }
 
 - (NSUInteger)activeProcessorCount {
-    return gProfile.cpuCores > 0 ? gProfile.cpuCores : %orig;
+    return gCProfile.cpuCores > 0 ? (NSUInteger)gCProfile.cpuCores : %orig;
 }
 
 %end
@@ -130,11 +169,7 @@ static NSTimeZone *gFakeTimeZone = nil;
 %hook ASIdentifierManager
 
 - (NSUUID *)advertisingIdentifier {
-    if (gProfile.spoofIDFA && gProfile.customIDFA.length > 0) {
-        NSUUID *fakeUUID = [[NSUUID alloc] initWithUUIDString:gProfile.customIDFA];
-        if (fakeUUID) return fakeUUID;
-    }
-    return %orig;
+    return gFakeIDFA ?: %orig;
 }
 
 %end
@@ -161,27 +196,27 @@ static NSTimeZone *gFakeTimeZone = nil;
 
 %end
 
-// ---------------- C-Level Helpers & Hooks ----------------
+// ---------------- C-Level Helpers & Hooks (Zero ObjC Calls) ----------------
 
-static int writeSysctlString(NSString *value, void *oldp, size_t *oldlenp) {
-    const char *cstr = value.UTF8String;
-    if (!cstr) return -1;
+static int writeSysctlCString(const char *cstr, void *oldp, size_t *oldlenp) {
+    if (!cstr || cstr[0] == '\0') return -1;
     size_t needed = strlen(cstr) + 1;
     if (oldp == NULL) {
         if (oldlenp) *oldlenp = needed;
         return 0;
     }
-    if (oldlenp) {
-        if (*oldlenp < needed) {
-            *oldlenp = needed;
-            errno = ENOMEM;
-            return -1;
-        }
-        memcpy(oldp, cstr, needed);
-        *oldlenp = needed;
-        return 0;
+    if (!oldlenp) {
+        errno = EINVAL;
+        return -1;
     }
-    return -1;
+    if (*oldlenp < needed) {
+        *oldlenp = needed;
+        errno = ENOMEM;
+        return -1;
+    }
+    memcpy(oldp, cstr, needed);
+    *oldlenp = needed;
+    return 0;
 }
 
 static int writeSysctlU64(uint64_t val, void *oldp, size_t *oldlenp) {
@@ -189,12 +224,18 @@ static int writeSysctlU64(uint64_t val, void *oldp, size_t *oldlenp) {
         if (oldlenp) *oldlenp = sizeof(uint64_t);
         return 0;
     }
-    if (oldlenp && *oldlenp >= sizeof(uint64_t)) {
-        memcpy(oldp, &val, sizeof(uint64_t));
-        *oldlenp = sizeof(uint64_t);
-        return 0;
+    if (!oldlenp) {
+        errno = EINVAL;
+        return -1;
     }
-    return -1;
+    if (*oldlenp < sizeof(uint64_t)) {
+        *oldlenp = sizeof(uint64_t);
+        errno = ENOMEM;
+        return -1;
+    }
+    memcpy(oldp, &val, sizeof(uint64_t));
+    *oldlenp = sizeof(uint64_t);
+    return 0;
 }
 
 static int writeSysctlI32(int32_t val, void *oldp, size_t *oldlenp) {
@@ -202,113 +243,116 @@ static int writeSysctlI32(int32_t val, void *oldp, size_t *oldlenp) {
         if (oldlenp) *oldlenp = sizeof(int32_t);
         return 0;
     }
-    if (oldlenp && *oldlenp >= sizeof(int32_t)) {
-        memcpy(oldp, &val, sizeof(int32_t));
-        *oldlenp = sizeof(int32_t);
-        return 0;
+    if (!oldlenp) {
+        errno = EINVAL;
+        return -1;
     }
-    return -1;
+    if (*oldlenp < sizeof(int32_t)) {
+        *oldlenp = sizeof(int32_t);
+        errno = ENOMEM;
+        return -1;
+    }
+    memcpy(oldp, &val, sizeof(int32_t));
+    *oldlenp = sizeof(int32_t);
+    return 0;
 }
 
 static int (*orig_uname)(struct utsname *);
 static int hooked_uname(struct utsname *buf) {
+    if (!orig_uname) return -1;
     int ret = orig_uname(buf);
-    if (ret == 0 && buf != NULL && gProfile.machine.length > 0) {
-        const char *m = gProfile.machine.UTF8String;
-        if (m) {
-            strlcpy(buf->machine, m, sizeof(buf->machine));
-        }
+    if (ret == 0 && buf != NULL && gCProfileReady && gCProfile.machine[0] != '\0') {
+        strlcpy(buf->machine, gCProfile.machine, sizeof(buf->machine));
     }
     return ret;
 }
 
 static int (*orig_sysctl)(int *, u_int, void *, size_t *, void *, size_t);
 static int hooked_sysctl(int *name, u_int namelen, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    if (name != NULL && namelen >= 2 && gProfile != nil && newp == NULL) {
+    if (name != NULL && namelen >= 2 && gCProfileReady && newp == NULL) {
         if (name[0] == CTL_HW) {
-            if (name[1] == HW_MACHINE && gProfile.machine.length > 0) {
-                int r = writeSysctlString(gProfile.machine, oldp, oldlenp);
-                if (r == 0 || errno == ENOMEM) return r;
-            } else if (name[1] == HW_MODEL && gProfile.hwModel.length > 0) {
-                int r = writeSysctlString(gProfile.hwModel, oldp, oldlenp);
-                if (r == 0 || errno == ENOMEM) return r;
-            } else if (name[1] == HW_MEMSIZE && gProfile.memSizeGB > 0) {
-                uint64_t memBytes = (uint64_t)gProfile.memSizeGB * 1024ULL * 1024ULL * 1024ULL;
-                if (writeSysctlU64(memBytes, oldp, oldlenp) == 0) return 0;
-            } else if (name[1] == HW_NCPU && gProfile.cpuCores > 0) {
-                if (writeSysctlI32((int32_t)gProfile.cpuCores, oldp, oldlenp) == 0) return 0;
+            if (name[1] == HW_MACHINE && gCProfile.machine[0] != '\0') {
+                return writeSysctlCString(gCProfile.machine, oldp, oldlenp);
+            } else if (name[1] == HW_MODEL && gCProfile.hwModel[0] != '\0') {
+                return writeSysctlCString(gCProfile.hwModel, oldp, oldlenp);
+            } else if (name[1] == HW_MEMSIZE && gCProfile.memBytes > 0) {
+                return writeSysctlU64(gCProfile.memBytes, oldp, oldlenp);
+            } else if ((name[1] == HW_NCPU
+#ifdef HW_AVAILCPU
+                        || name[1] == HW_AVAILCPU
+#endif
+                        ) && gCProfile.cpuCores > 0) {
+                return writeSysctlI32(gCProfile.cpuCores, oldp, oldlenp);
             }
         } else if (name[0] == CTL_KERN) {
-            if (name[1] == KERN_OSVERSION && gProfile.buildVersion.length > 0) {
-                int r = writeSysctlString(gProfile.buildVersion, oldp, oldlenp);
-                if (r == 0 || errno == ENOMEM) return r;
+            if (name[1] == KERN_OSVERSION && gCProfile.buildVersion[0] != '\0') {
+                return writeSysctlCString(gCProfile.buildVersion, oldp, oldlenp);
             }
         }
     }
-    return orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen);
+    return orig_sysctl ? orig_sysctl(name, namelen, oldp, oldlenp, newp, newlen) : -1;
 }
 
 static int (*orig_sysctlbyname)(const char *, void *, size_t *, void *, size_t);
 static int hooked_sysctlbyname(const char *name, void *oldp, size_t *oldlenp, void *newp, size_t newlen) {
-    if (name != NULL && gProfile != nil && newp == NULL) {
-        if (strcmp(name, "hw.memsize") == 0 && gProfile.memSizeGB > 0) {
-            uint64_t memBytes = (uint64_t)gProfile.memSizeGB * 1024ULL * 1024ULL * 1024ULL;
-            if (writeSysctlU64(memBytes, oldp, oldlenp) == 0) return 0;
+    if (name != NULL && gCProfileReady && newp == NULL) {
+        if ((strcmp(name, "hw.memsize") == 0 ||
+             strcmp(name, "hw.memsize_usable") == 0) &&
+            gCProfile.memBytes > 0) {
+            return writeSysctlU64(gCProfile.memBytes, oldp, oldlenp);
         }
         if ((strcmp(name, "hw.ncpu") == 0 ||
+             strcmp(name, "hw.activecpu") == 0 ||
              strcmp(name, "hw.physicalcpu") == 0 ||
              strcmp(name, "hw.logicalcpu") == 0) &&
-            gProfile.cpuCores > 0) {
-            if (writeSysctlI32((int32_t)gProfile.cpuCores, oldp, oldlenp) == 0) return 0;
+            gCProfile.cpuCores > 0) {
+            return writeSysctlI32(gCProfile.cpuCores, oldp, oldlenp);
         }
 
-        NSString *replacement = nil;
+        const char *replacement = NULL;
         if (strcmp(name, "hw.machine") == 0) {
-            replacement = gProfile.machine;
+            replacement = gCProfile.machine;
         } else if (strcmp(name, "hw.model") == 0 || strcmp(name, "hw.targettype") == 0) {
-            replacement = gProfile.hwModel;
+            replacement = gCProfile.hwModel;
         } else if (strcmp(name, "kern.osversion") == 0) {
-            replacement = gProfile.buildVersion;
-        } else if (strcmp(name, "kern.osproductversion") == 0) {
-            replacement = gProfile.systemVersion;
+            replacement = gCProfile.buildVersion;
+        } else if (strcmp(name, "kern.osproductversion") == 0 && gCProfile.spoofRuntimeOSVersion) {
+            replacement = gCProfile.systemVersion;
         }
 
-        if (replacement.length > 0) {
-            int r = writeSysctlString(replacement, oldp, oldlenp);
-            if (r == 0 || errno == ENOMEM) return r;
+        if (replacement && replacement[0] != '\0') {
+            return writeSysctlCString(replacement, oldp, oldlenp);
         }
     }
-    return orig_sysctlbyname(name, oldp, oldlenp, newp, newlen);
+    return orig_sysctlbyname ? orig_sysctlbyname(name, oldp, oldlenp, newp, newlen) : -1;
 }
 
 typedef CFTypeRef (*MGCopyAnswer_t)(CFStringRef property);
 static MGCopyAnswer_t orig_MGCopyAnswer = NULL;
 static CFTypeRef hooked_MGCopyAnswer(CFStringRef property) {
-    if (property != NULL && gProfile != nil) {
-        NSString *key = (__bridge NSString *)property;
-        if ([key isEqualToString:@"ProductType"] && gProfile.machine.length > 0) {
-            return CFBridgingRetain([gProfile.machine copy]);
+    if (property != NULL && gCProfileReady) {
+        const char *replacement = NULL;
+        if (CFEqual(property, CFSTR("ProductType")) && gCProfile.machine[0] != '\0') {
+            replacement = gCProfile.machine;
+        } else if (CFEqual(property, CFSTR("HardwareModel")) && gCProfile.hwModel[0] != '\0') {
+            replacement = gCProfile.hwModel;
+        } else if (CFEqual(property, CFSTR("ProductName")) && gCProfile.productName[0] != '\0') {
+            replacement = gCProfile.productName;
+        } else if (CFEqual(property, CFSTR("ProductVersion")) && gCProfile.systemVersion[0] != '\0') {
+            replacement = gCProfile.systemVersion;
+        } else if (CFEqual(property, CFSTR("BuildVersion")) && gCProfile.buildVersion[0] != '\0') {
+            replacement = gCProfile.buildVersion;
+        } else if ((CFEqual(property, CFSTR("DeviceName")) ||
+                    CFEqual(property, CFSTR("UserAssignedDeviceName")) ||
+                    CFEqual(property, CFSTR("MarketingProductName"))) &&
+                   gCProfile.deviceName[0] != '\0') {
+            replacement = gCProfile.deviceName;
         }
-        if ([key isEqualToString:@"HardwareModel"] && gProfile.hwModel.length > 0) {
-            return CFBridgingRetain([gProfile.hwModel copy]);
-        }
-        if ([key isEqualToString:@"ProductName"]) {
-            return CFBridgingRetain([gProfile.deviceModel isEqualToString:@"iPad"] ? @"iPadOS" : @"iPhone OS");
-        }
-        if ([key isEqualToString:@"ProductVersion"] && gProfile.systemVersion.length > 0) {
-            return CFBridgingRetain([gProfile.systemVersion copy]);
-        }
-        if ([key isEqualToString:@"BuildVersion"] && gProfile.buildVersion.length > 0) {
-            return CFBridgingRetain([gProfile.buildVersion copy]);
-        }
-        if (([key isEqualToString:@"DeviceName"] ||
-             [key isEqualToString:@"UserAssignedDeviceName"] ||
-             [key isEqualToString:@"MarketingProductName"]) &&
-            gProfile.deviceName.length > 0) {
-            return CFBridgingRetain([gProfile.deviceName copy]);
+        if (replacement) {
+            return CFStringCreateWithCString(kCFAllocatorDefault, replacement, kCFStringEncodingUTF8);
         }
     }
-    return orig_MGCopyAnswer(property);
+    return orig_MGCopyAnswer ? orig_MGCopyAnswer(property) : NULL;
 }
 
 static CFLocaleRef (*orig_CFLocaleCopyCurrent)(void);
@@ -316,7 +360,7 @@ static CFLocaleRef hooked_CFLocaleCopyCurrent(void) {
     if (gFakeLocale != nil) {
         return (CFLocaleRef)CFBridgingRetain(gFakeLocale);
     }
-    return orig_CFLocaleCopyCurrent();
+    return orig_CFLocaleCopyCurrent ? orig_CFLocaleCopyCurrent() : NULL;
 }
 
 // ---------------- Constructor ----------------
@@ -336,14 +380,46 @@ static CFLocaleRef hooked_CFLocaleCopyCurrent(void) {
             return;
         }
 
-        // Pre-instantiate locale/preferredLanguages/timezone BEFORE hooks to avoid recursion
+        // Snapshot real OS version and pre-instantiate all objects BEFORE installing hooks
+        NSOperatingSystemVersion hostOSVersion = [NSProcessInfo processInfo].operatingSystemVersion;
+        gHasFakeOSVersion = MKParseOSVersion(profile.systemVersion, &gFakeOSVersion);
+
+        memset(&gCProfile, 0, sizeof(gCProfile));
+        MKCopyNSStringToBuf(profile.machine, gCProfile.machine, sizeof(gCProfile.machine));
+        MKCopyNSStringToBuf(profile.hwModel, gCProfile.hwModel, sizeof(gCProfile.hwModel));
+        MKCopyNSStringToBuf(profile.buildVersion, gCProfile.buildVersion, sizeof(gCProfile.buildVersion));
+        MKCopyNSStringToBuf(profile.systemVersion, gCProfile.systemVersion, sizeof(gCProfile.systemVersion));
+        MKCopyNSStringToBuf(profile.deviceName, gCProfile.deviceName, sizeof(gCProfile.deviceName));
+        if (profile.machine.length > 0) {
+            MKCopyNSStringToBuf([profile.deviceModel isEqualToString:@"iPad"] ? @"iPadOS" : @"iPhone OS",
+                                gCProfile.productName, sizeof(gCProfile.productName));
+        }
+        if (profile.memSizeGB > 0) {
+            gCProfile.memBytes = (uint64_t)profile.memSizeGB * 1024ULL * 1024ULL * 1024ULL;
+        }
+        if (profile.cpuCores > 0) {
+            gCProfile.cpuCores = (int32_t)profile.cpuCores;
+        }
+        gCProfile.spoofRuntimeOSVersion = gHasFakeOSVersion &&
+            (MKCompareOSVersion(gFakeOSVersion, hostOSVersion) != NSOrderedDescending);
+
+        if (profile.spoofIDFV && profile.customIDFV.length > 0) {
+            gFakeIDFV = [[NSUUID alloc] initWithUUIDString:profile.customIDFV];
+        }
+        if (profile.spoofIDFA && profile.customIDFA.length > 0) {
+            gFakeIDFA = [[NSUUID alloc] initWithUUIDString:profile.customIDFA];
+        }
+
         if (profile.localeID.length > 0) {
             gFakeLocale = [NSLocale localeWithLocaleIdentifier:profile.localeID];
             NSString *langTag = [profile.localeID stringByReplacingOccurrencesOfString:@"_" withString:@"-"];
-            if ([langTag.lowercaseString isEqualToString:@"zh-cn"]) {
+            NSString *lowerTag = langTag.lowercaseString;
+            if ([lowerTag isEqualToString:@"zh-cn"]) {
                 langTag = @"zh-Hans-CN";
-            } else if ([langTag.lowercaseString isEqualToString:@"zh-tw"]) {
+            } else if ([lowerTag isEqualToString:@"zh-tw"]) {
                 langTag = @"zh-Hant-TW";
+            } else if ([lowerTag isEqualToString:@"zh-hk"]) {
+                langTag = @"zh-Hant-HK";
             }
             gFakePreferredLanguages = @[langTag];
         }
@@ -352,6 +428,7 @@ static CFLocaleRef hooked_CFLocaleCopyCurrent(void) {
         }
 
         gProfile = profile;
+        gCProfileReady = YES;
         %init(MKObjCHooks);
 
         MSHookFunction((void *)uname, (void *)hooked_uname, (void **)&orig_uname);
@@ -362,7 +439,8 @@ static CFLocaleRef hooked_CFLocaleCopyCurrent(void) {
             MSHookFunction((void *)CFLocaleCopyCurrent, (void *)hooked_CFLocaleCopyCurrent, (void **)&orig_CFLocaleCopyCurrent);
         }
 
-        void *mgSym = dlsym(RTLD_DEFAULT, "MGCopyAnswer");
+        void *mgHandle = dlopen("/usr/lib/libMobileGestalt.dylib", RTLD_LAZY);
+        void *mgSym = mgHandle ? dlsym(mgHandle, "MGCopyAnswer") : dlsym(RTLD_DEFAULT, "MGCopyAnswer");
         if (mgSym) {
             MSHookFunction(mgSym, (void *)hooked_MGCopyAnswer, (void **)&orig_MGCopyAnswer);
         }

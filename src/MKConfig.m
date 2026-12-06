@@ -2,6 +2,7 @@
 // Copyright (c) 2026 sian (MorphKit-iOS)
 
 #import "MKConfig.h"
+#import <CommonCrypto/CommonDigest.h>
 #import <CoreFoundation/CoreFoundation.h>
 #import <rootless.h>
 #include <limits.h>
@@ -141,6 +142,11 @@ static NSString *MKUniqueTemplateKey(NSString *key, NSDictionary *templates, NSD
         [normalized removeObjectForKey:@"key"];
         [normalized removeObjectForKey:@"builtin"];
     }
+    for (id extraKey in [normalized allKeys]) {
+        if (normalized[extraKey] == [NSNull null]) {
+            [normalized removeObjectForKey:extraKey];
+        }
+    }
     return normalized;
 }
 
@@ -223,7 +229,9 @@ static NSString *MKUniqueTemplateKey(NSString *key, NSDictionary *templates, NSD
     NSString *path = [self resolvedPrefsPath];
     if (![[NSFileManager defaultManager] createDirectoryAtPath:[path stringByDeletingLastPathComponent]
                                    withIntermediateDirectories:YES attributes:nil error:error]) return NO;
-    return [data writeToFile:path options:NSDataWritingAtomic error:error];
+    if (![data writeToFile:path options:NSDataWritingAtomic error:error]) return NO;
+    [[NSFileManager defaultManager] setAttributes:@{NSFilePosixPermissions: @0644} ofItemAtPath:path error:NULL];
+    return YES;
 }
 
 + (BOOL)setEnabled:(BOOL)enabled error:(NSError **)error {
@@ -362,6 +370,7 @@ static NSString *MKUniqueTemplateKey(NSString *key, NSDictionary *templates, NSD
     NSString *key = MKUniqueTemplateKey([NSUUID UUID].UUIDString, custom, [self builtInTemplatesByKey]);
     custom[key] = validated;
     NSMutableDictionary *updated = [validatedApp mutableCopy];
+    [updated removeObjectsForKeys:MKProfileKeys()];
     updated[@"template"] = key;
     apps[bundleID] = updated;
     return [self saveRawPreferences:prefs error:error];
@@ -441,14 +450,18 @@ static NSString *MKUniqueTemplateKey(NSString *key, NSDictionary *templates, NSD
 
 + (NSString *)deterministicUUIDForBundleID:(NSString *)bundleID kind:(NSString *)kind salt:(NSString *)salt {
     NSString *seed = [NSString stringWithFormat:@"morphkit.%@.%@.%@", kind, bundleID, salt.length > 0 ? salt : @"v1"];
-    NSUInteger h1 = seed.hash;
-    NSUInteger h2 = [[seed stringByAppendingString:@"_s2"] hash];
-    return [NSString stringWithFormat:@"%08X-%04X-4%03X-A%03X-%012lX",
-            (uint32_t)(h1 & 0xFFFFFFFF),
-            (uint16_t)((h1 >> 32) & 0xFFFF),
-            (uint16_t)(h2 & 0x0FFF),
-            (uint16_t)((h2 >> 12) & 0x0FFF),
-            (unsigned long)((h1 ^ (h2 << 16)) & 0xFFFFFFFFFFFFULL)];
+    NSData *seedData = [seed dataUsingEncoding:NSUTF8StringEncoding];
+    uint8_t digest[CC_SHA256_DIGEST_LENGTH];
+    CC_SHA256(seedData.bytes, (CC_LONG)seedData.length, digest);
+    // RFC 4122 UUIDv4 version & variant bits
+    digest[6] = (digest[6] & 0x0F) | 0x40;
+    digest[8] = (digest[8] & 0x3F) | 0x80;
+    return [NSString stringWithFormat:
+            @"%02X%02X%02X%02X-%02X%02X-%02X%02X-%02X%02X-%02X%02X%02X%02X%02X%02X",
+            digest[0], digest[1], digest[2], digest[3],
+            digest[4], digest[5], digest[6], digest[7],
+            digest[8], digest[9], digest[10], digest[11],
+            digest[12], digest[13], digest[14], digest[15]];
 }
 
 + (NSString *)nonEmptyString:(id)primary fallback:(id)fallback {
@@ -481,7 +494,7 @@ static NSString *MKUniqueTemplateKey(NSString *key, NSDictionary *templates, NSD
     profile.displayName = [self nonEmptyString:tpl[@"title"] fallback:profile.templateKey];
     profile.machine = [self nonEmptyString:appCfg[@"machine"] fallback:tpl[@"machine"]];
     profile.hwModel = [self nonEmptyString:appCfg[@"hwModel"] fallback:tpl[@"hwModel"]];
-    profile.deviceModel = [profile.machine hasPrefix:@"iPad"] ? @"iPad" : @"iPhone";
+    profile.deviceModel = profile.machine.length > 0 ? ([profile.machine hasPrefix:@"iPad"] ? @"iPad" : @"iPhone") : @"";
     profile.deviceName = [self nonEmptyString:appCfg[@"deviceName"] fallback:tpl[@"deviceName"]];
     profile.systemVersion = [self nonEmptyString:appCfg[@"systemVersion"] fallback:tpl[@"systemVersion"]];
     profile.buildVersion = [self nonEmptyString:appCfg[@"buildVersion"] fallback:tpl[@"buildVersion"]];

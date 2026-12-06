@@ -40,12 +40,20 @@
 }
 
 - (void)saveNow {
+    [self saveNowReloading:YES];
+}
+
+- (void)saveNowReloading:(BOOL)reload {
     NSError *error = nil;
     if (![MKConfig saveAppConfig:self.appCfg forBundleID:self.bundleID error:&error]) {
         self.appCfg = [MKConfig appConfigForBundleID:self.bundleID];
+        [self.tableView reloadData];
         [self showMessageTitle:@"保存失败" message:error.localizedDescription];
+        return;
     }
-    [self.tableView reloadData];
+    if (reload) {
+        [self.tableView reloadData];
+    }
 }
 
 - (void)showMessageTitle:(NSString *)title message:(NSString *)message {
@@ -204,17 +212,17 @@
 
 - (void)enabledChanged:(UISwitch *)sw {
     self.appCfg[@"enabled"] = @(sw.isOn);
-    [self saveNow];
+    [self saveNowReloading:NO];
 }
 
 - (void)idfvSwitchChanged:(UISwitch *)sw {
     self.appCfg[@"spoofIDFV"] = @(sw.isOn);
-    [self saveNow];
+    [self saveNowReloading:NO];
 }
 
 - (void)idfaSwitchChanged:(UISwitch *)sw {
     self.appCfg[@"spoofIDFA"] = @(sw.isOn);
-    [self saveNow];
+    [self saveNowReloading:NO];
 }
 
 - (void)tableView:(UITableView *)tableView didSelectRowAtIndexPath:(NSIndexPath *)indexPath {
@@ -229,16 +237,19 @@
         NSDictionary *prefs = [MKConfig loadRawPreferences];
         NSDictionary *templates = [MKConfig templatesByKeyForPreferences:prefs];
         NSDictionary *current = [MKConfig templateForAppConfig:self.appCfg preferences:prefs templatesByKey:templates];
+        __weak typeof(self) weakSelf = self;
         MKTemplateListController *picker = [[MKTemplateListController alloc] initWithSelectedKey:current[@"key"]
                                                                                    excludedKey:nil
                                                                                          title:@"绑定机型模板"
                                                                                       onSelect:^BOOL(NSString *key, NSError **error) {
-            NSMutableDictionary *updated = [self.appCfg mutableCopy];
+            __strong typeof(weakSelf) strongSelf = weakSelf;
+            if (!strongSelf) return NO;
+            NSMutableDictionary *updated = [strongSelf.appCfg mutableCopy];
             updated[@"template"] = key;
             updated[@"enabled"] = @YES;
-            if (![MKConfig saveAppConfig:updated forBundleID:self.bundleID error:error]) return NO;
-            self.appCfg = updated;
-            [self.tableView reloadData];
+            if (![MKConfig saveAppConfig:updated forBundleID:strongSelf.bundleID error:error]) return NO;
+            strongSelf.appCfg = updated;
+            [strongSelf.tableView reloadData];
             return YES;
         }];
         [self.navigationController pushViewController:picker animated:YES];
@@ -264,7 +275,9 @@
                 }]];
             }
             [sheet addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
-            sheet.popoverPresentationController.sourceView = self.view;
+            UITableViewCell *sourceCell = [tableView cellForRowAtIndexPath:indexPath];
+            sheet.popoverPresentationController.sourceView = sourceCell ?: self.view;
+            sheet.popoverPresentationController.sourceRect = sourceCell ? sourceCell.bounds : CGRectMake(CGRectGetMidX(self.view.bounds), CGRectGetMidY(self.view.bounds), 1, 1);
             [self presentViewController:sheet animated:YES completion:nil];
             return;
         }
@@ -366,20 +379,25 @@
                                                                    message:message
                                                             preferredStyle:UIAlertControllerStyleAlert];
     [alert addAction:[UIAlertAction actionWithTitle:@"取消" style:UIAlertActionStyleCancel handler:nil]];
+    __weak typeof(self) weakSelf = self;
     [alert addAction:[UIAlertAction actionWithTitle:@"重置 App 本地数据" style:UIAlertActionStyleDestructive handler:^(UIAlertAction *action) {
-        self.resettingAppData = YES;
-        [self.tableView reloadData];
+        __strong typeof(weakSelf) strongSelf = weakSelf;
+        if (!strongSelf) return;
+        strongSelf.resettingAppData = YES;
+        [strongSelf.tableView reloadData];
         dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
             NSError *error = nil;
             BOOL reset = [MKAppData resetForFirstLaunchForBundleID:bundleID error:&error];
             dispatch_async(dispatch_get_main_queue(), ^{
-                self.resettingAppData = NO;
-                [self.tableView reloadData];
-                if (self.view.window && self.navigationController.topViewController == self) {
+                __strong typeof(weakSelf) mainSelf = weakSelf;
+                if (!mainSelf) return;
+                mainSelf.resettingAppData = NO;
+                [mainSelf.tableView reloadData];
+                if (mainSelf.view.window && mainSelf.navigationController.topViewController == mainSelf) {
                     if (reset) {
-                        [self showAppResetResultForBundleID:bundleID];
+                        [mainSelf showAppResetResultForBundleID:bundleID];
                     } else {
-                        [self showMessageTitle:@"重置未完成" message:error.localizedDescription];
+                        [mainSelf showMessageTitle:@"重置未完成" message:error.localizedDescription];
                     }
                 }
             });
